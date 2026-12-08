@@ -8,6 +8,7 @@ RUN npm ci
 COPY index.html vite.config.js ./
 COPY public ./public
 COPY src ./src
+COPY server/index.js server/aiService.js server/piperClient.js ./server/
 RUN npm run build
 
 
