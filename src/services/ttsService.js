@@ -1,0 +1,834 @@
+// =============================================================================
+// GramAssist TTS Service — Text-to-Speech
+// Browser Web Speech API SpeechSynthesis wrapper for English.
+// Local Piper Neural TTS HTTP Client for Telugu (/api/tts/piper).
+// Zero external cloud APIs. Prevents incorrect phonetics and ensures graceful fallbacks.
+// =============================================================================
+
+/**
+ * Parses the audio duration in seconds directly from a RIFF/WAVE header and data chunk.
+ * Handles standard PCM WAV formats produced by Python's wave module or Piper TTS.
+ *
+ * @param {ArrayBuffer} arrayBuffer - Header bytes (e.g. first 100-200 bytes)
+ * @param {number} [totalByteSize] - Total size of the blob in bytes
+ * @returns {number|null} Duration in seconds, or null if cannot be parsed
+ */
+export function parseWavDuration(arrayBuffer, totalByteSize) {
+  try {
+    if (!arrayBuffer || arrayBuffer.byteLength < 44) return null;
+    const view = new DataView(arrayBuffer);
+    const riff = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
+    const wave = String.fromCharCode(view.getUint8(8), view.getUint8(9), view.getUint8(10), view.getUint8(11));
+    if (riff !== 'RIFF' || wave !== 'WAVE') return null;
+
+    const byteRate = view.getUint32(28, true);
+    if (!byteRate || byteRate <= 0) return null;
+
+    let pos = 12;
+    while (pos <= view.byteLength - 8) {
+      const chunkId = String.fromCharCode(view.getUint8(pos), view.getUint8(pos + 1), view.getUint8(pos + 2), view.getUint8(pos + 3));
+      const chunkSize = view.getUint32(pos + 4, true);
+      if (chunkId === 'data') {
+        return chunkSize / byteRate;
+      }
+      pos += 8 + chunkSize;
+    }
+
+    if (totalByteSize && totalByteSize > 44) {
+      return (totalByteSize - 44) / byteRate;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Strips Markdown formatting, HTML tags, decorative symbols, and repeated punctuation
+ * while preserving alphanumeric text, Telugu Unicode characters, numbers, and single meaningful punctuation.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+function stripMarkdownAndNoise(text) {
+  return text
+    // Inline code blocks & code fences
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/`/g, ' ')
+    // Markdown links & images: [label](url) -> label
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, ' $1 ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    // Headers, blockquotes, list bullets
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^[\s]*[-*+•●▪◦▸►➜➔→←]+\s+/gm, '')
+    .replace(/^>\s+/gm, '')
+    // Emphasis & strikethrough
+    .replace(/[*]{1,3}([^*]+)[*]{1,3}/g, '$1')
+    .replace(/(^|[^\w\u0C00-\u0C7F])[_]{1,3}([^_]+)[_]{1,3}(?=[^\w\u0C00-\u0C7F]|$)/g, '$1$2')
+    .replace(/~~([^~]+)~~/g, '$1');
+}
+
+/**
+ * Collapses repeated punctuation while preserving decimals (e.g. 1.20),
+ * grouped numbers (e.g. 6,000), and single meaningful punctuation marks.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+function normalizeSpokenPunctuation(text) {
+  return text
+    // Decorative unicode bullets, arrows, stars, symbols
+    .replace(/[*#~^@=|\\<>•●▪▫◦▸►▹▻➤➢➜➔→←↑↓↔✓✔✗✘✕✖★☆✦✧♦◆▲▼◀▶※§¶†‡°™®©÷±]/g, ' ')
+    // Remaining unmatched brackets
+    .replace(/[()[\]{}]/g, ' ')
+    // Em/en dashes and spaced hyphens -> comma pause
+    .replace(/\s*[—–]+\s*/g, ', ')
+    .replace(/(^|\s)-+(\s|$)/g, '$1, $2')
+    // Collapse repeated punctuation sequences
+    .replace(/[?!]*\?[?!]*/g, '?')
+    .replace(/!{2,}/g, '!')
+    .replace(/\.{2,}/g, '.')
+    .replace(/,{2,}/g, ',')
+    .replace(/;{2,}/g, ';')
+    .replace(/:{2,}/g, ':')
+    .replace(/,\s*,+/g, ',')
+    .replace(/\.\s*\.+/g, '.')
+    .replace(/!\s*!+/g, '!')
+    .replace(/\?\s*\?+/g, '?')
+    .replace(/,\s*([.?!])/g, '$1')
+    .replace(/([.?!])\s*,/g, '$1')
+    .replace(/^\s*[,;]+\s*/g, '')
+    .replace(/\s+/g, ' ')
+    // Ensure a space after punctuation before letters (preserving numbers like 1.20 / 6,000)
+    .replace(/([.,!?।])([A-Za-z\u0C00-\u0C7F])/g, '$1 $2')
+    .trim();
+}
+
+/**
+ * Normalizes and sanitizes Telugu text for natural speech pronunciation in Piper TTS.
+ * - Strips all Markdown formatting (*, #, _, `, ~, etc.)
+ * - Converts symbols (&, %, /, ₹) into natural spoken Telugu
+ * - Removes decorative symbols and repeated punctuation
+ * - Translates common abbreviations and URLs to spoken form
+ * - Preserves all Telugu words, English words, numbers, and meaningful punctuation
+ *
+ * @param {string} text - Raw text containing Telugu/English markup
+ * @returns {string} Sanitized text tailored for natural Piper synthesis
+ */
+export function cleanTeluguSpeechText(text) {
+  if (!text || typeof text !== 'string') return '';
+
+  let cleaned = text;
+
+  // 1. Remove HTML tags and decode/replace HTML entities
+  cleaned = cleaned
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, ' మరియు ')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&lt;/gi, ' ')
+    .replace(/&gt;/gi, ' ')
+    .replace(/&[a-z0-9#]+;/gi, ' ');
+
+  // 2. Remove Markdown formatting cleanly
+  cleaned = stripMarkdownAndNoise(cleaned);
+
+  // 3. URLs and Web Portals: e.g. "https://epds.ap.gov.in" -> "epds డాట్ ap డాట్ gov డాట్ in"
+  cleaned = cleaned.replace(/https?:\/\/(?:www\.)?([a-zA-Z0-9.-]+)(?:\/[^\s]*)?/gi, (match, domain) => {
+    return domain.split('.').join(' డాట్ ');
+  });
+  cleaned = cleaned.replace(/\b([a-zA-Z0-9-]+\.(?:gov|nic|in|org|com|edu)(?:\.in)?)\b/gi, (match) => {
+    return match.split('.').join(' డాట్ ');
+  });
+
+  // 4. Common Civic & Scheme Abbreviations in Telugu context
+  const ABBREVIATIONS = [
+    // RTF / MTF (Scholarships)
+    [/\bRTF\s*\/\s*MTF\b/gi, 'ఆర్ టీ ఎఫ్ మరియు ఎం టీ ఎఫ్'],
+    [/\bRTF\b/g, 'ఆర్ టీ ఎఫ్'],
+    [/\bMTF\b/g, 'ఎం టీ ఎఫ్'],
+
+    // Schemes & Programs
+    [/\bPM-?KISAN\b/gi, 'పీఎం కిసాన్'],
+    [/\bPM-?Kisan\b/gi, 'పీఎం కిసాన్'],
+    [/\bPMFBY\b/gi, 'పీఎం ఫసల్ బీమా యోజన'],
+    [/\bPMJJBY\b/gi, 'పీఎం జీవన్ జ్యోతి బీమా యోజన'],
+    [/\bPMSBY\b/gi, 'పీఎం సురక్షా బీమా యోజన'],
+    [/\bAB-?PM-?JAY\b/gi, 'ఆయుష్మాన్ భారత్ పీఎం జేఏవై'],
+    [/\bPM-?JAY\b/gi, 'పీఎం జేఏవై'],
+    [/\bPMAY\b/gi, 'పీఎం ఆవాస్ యోజన'],
+    [/\bPMEGP\b/gi, 'పీఎం ఈజీపీ'],
+    [/\bPMMVY\b/gi, 'పీఎం మాతృ వందన యోజన'],
+    [/\bPMJDY\b/gi, 'పీఎం జన్ ధన్ యోజన'],
+    [/\bAPY\b/gi, 'అటల్ పెన్షన్ యోజన'],
+    [/\bNMMSS\b/gi, 'ఎన్ ఎమ్ ఎమ్ ఎస్ ఎస్'],
+
+    // Technical / Admin terms
+    [/\bKYC\b/gi, 'కేవైసీ'],
+    [/\bATM\b/gi, 'ఏటీఎం'],
+    [/\bUPI\b/gi, 'యూపీఐ'],
+    [/\bCSC\b/gi, 'సీఎస్ సీ'],
+    [/\bRSK\b/gi, 'రైతు సేవ కేంద్రం'],
+    [/\bRTO\b/gi, 'ఆర్టీవో'],
+    [/\bOVD\b/gi, 'ఓవీడీ'],
+    [/\bPACS\b/gi, 'పీఏసీఎస్'],
+    [/\bRBI\b/gi, 'ఆర్ బీ ఐ'],
+    [/\bSHG\b/gi, 'డ్వాక్రా సంఘం'],
+    [/\be-?Panta\b/gi, 'ఈ-పంట'],
+    [/\be-?Crop\b/gi, 'ఈ-క్రాప్']
+  ];
+
+  for (const [pattern, replacement] of ABBREVIATIONS) {
+    cleaned = cleaned.replace(pattern, replacement);
+  }
+
+  // 5. Currency conversions (రూ., ₹, Rs., INR) to natural spoken Telugu
+  const CURR_PREFIX = '(?<![\\u0C00-\\u0C7F\\w])(?:రూ\\.|రూ(?=\\s*[0-9])|₹|Rs\\.?|INR)';
+  const OBLIQUE_POST = '(?:నుండి|నుంచీ|వరకు|దాకా|లోపు|కంటే|కోసం|కొరకు|తో|లో|మధ్య|పైగా)';
+
+  // 5a. Amounts with Lakhs / Crores
+  cleaned = cleaned.replace(
+    new RegExp(`${CURR_PREFIX}\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(లక్షల?|కోట్ల?|లక్ష|కోటి)(?:\\s*(${OBLIQUE_POST}))?`, 'gi'),
+    (match, num, unit, post) => {
+      const normUnit = unit.startsWith('కో') ? 'కోట్ల' : 'లక్షల';
+      return post ? `${num} ${normUnit} రూపాయల ${post}` : `${num} ${normUnit} రూపాయలు`;
+    }
+  );
+
+  // 5b. Singular ₹1 / రూ. 1 -> 1 రూపాయి
+  cleaned = cleaned.replace(new RegExp(`${CURR_PREFIX}\\s*1(?!\\d)`, 'gi'), '1 రూపాయి');
+
+  // 5c. Currency range with hyphen
+  cleaned = cleaned.replace(
+    new RegExp(`${CURR_PREFIX}\\s*([0-9]+(?:,[0-9]+)*(?:\\.[0-9]+)?)\\s*-\\s*(?:${CURR_PREFIX}\\s*)?([0-9]+(?:,[0-9]+)*(?:\\.[0-9]+)?)(?:\\s*(${OBLIQUE_POST}))?`, 'gi'),
+    (match, num1, num2, post) => {
+      return post ? `${num1} రూపాయల నుండి ${num2} రూపాయల ${post}` : `${num1} రూపాయల నుండి ${num2} రూపాయలు`;
+    }
+  );
+
+  // 5d. Amount followed by oblique postposition
+  cleaned = cleaned.replace(
+    new RegExp(`${CURR_PREFIX}\\s*([0-9]+(?:,[0-9]+)*(?:\\.[0-9]+)?)\\s*(?:రూపాయల?|/-)?\\s*(${OBLIQUE_POST})`, 'gi'),
+    '$1 రూపాయల $2'
+  );
+
+  // 5e. General amount
+  cleaned = cleaned.replace(
+    new RegExp(`${CURR_PREFIX}\\s*([0-9]+(?:,[0-9]+)*(?:\\.[0-9]+)?)\\s*(?:రూపాయల?|/-)?`, 'gi'),
+    '$1 రూపాయలు'
+  );
+
+  // 5f. Standalone number with /- (e.g. "4,000/-")
+  cleaned = cleaned.replace(/\b([0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?)\s*\/-/g, '$1 రూపాయలు');
+
+  // 5g. Standalone currency markers (రూ., ₹, Rs.) without adjacent numbers
+  cleaned = cleaned.replace(/(?<![\u0C00-\u0C7F\w])రూ\.(?![\u0C00-\u0C7F\w])/g, 'రూపాయలు');
+  cleaned = cleaned.replace(/₹/g, ' రూపాయలు ');
+
+  // 6. Percentages: "50%" -> "50 శాతం", standalone "%" -> " శాతం "
+  cleaned = cleaned.replace(/([0-9]+(?:\.[0-9]+)?)\s*%/g, '$1 శాతం');
+  cleaned = cleaned.replace(/%/g, ' శాతం ');
+
+  // 7. Age and number ranges with hyphens + multiplication schedules (e.g. 24×7)
+  cleaned = cleaned.replace(/\b([0-9]+)\s*-\s*([0-9]+)\s*సంవత్సరాల/g, '$1 నుండి $2 సంవత్సరాల');
+  cleaned = cleaned.replace(/\b([0-9]+)\s*-\s*([0-9]+)\s*ఏళ్ల/g, '$1 నుండి $2 ఏళ్ల');
+  cleaned = cleaned.replace(/\b([0-9]+)\+\s*సంవత్సరాల/g, '$1 ఏళ్లు పైబడిన');
+  cleaned = cleaned.replace(/\b([0-9]+)\+/g, '$1 పైబడిన');
+  cleaned = cleaned.replace(/(\d+)\s*[×]\s*(\d+)/g, '$1 బై $2');
+  cleaned = cleaned.replace(/\b24\s*\/\s*7\b/g, '24 గంటలూ');
+
+  // 8. Ampersands ('&') & Slashes ('/')
+  cleaned = cleaned.replace(/&/g, ' మరియు ');
+  cleaned = cleaned.replace(/^\s*\/+\s*$/g, 'లేదా');
+  cleaned = cleaned.replace(/(\S)\s*\/\s*(\S)/g, '$1 లేదా $2');
+  cleaned = cleaned.replace(/\//g, ', ');
+
+  // 9. Pipes ('|')
+  cleaned = cleaned.replace(/\|/g, ', ');
+
+  // 10. Parentheses and Brackets: (text) -> , text,
+  cleaned = cleaned.replace(/\(([^)]+)\)/g, ', $1, ');
+  cleaned = cleaned.replace(/\[([^\]]+)\]/g, ', $1, ');
+  cleaned = cleaned.replace(/\{([^}]+)\}/g, ', $1, ');
+
+  // 11. Colons to natural comma pause
+  cleaned = cleaned.replace(/:/g, ', ');
+
+  // 12-13. Decorative symbols, repeated punctuation, and spacing cleanup
+  return normalizeSpokenPunctuation(cleaned);
+}
+
+/**
+ * Reusable TTS sanitizer that converts raw UI text (Telugu, English, or mixed)
+ * into clean, natural speech text:
+ * - Converts `&` -> `and` (`మరియు` for `'te'`), `%` -> `percent` (`శాతం` for `'te'`),
+ *   `/` -> natural spoken separator (`or` / `, ` or `లేదా` / `, ` for `'te'`)
+ * - Removes Markdown characters (`*`, `#`, backticks, `_`, `~~`), decorative symbols, and repeated punctuation
+ * - Preserves Telugu text, English words, numbers, and meaningful single punctuation
+ *
+ * @param {string} text - Raw text to speak
+ * @param {string} [language='en'] - 'en' (or generic default) vs 'te' (Telugu Piper)
+ * @returns {string}
+ */
+export function cleanTextForSpeech(text, language = 'en') {
+  if (!text || typeof text !== 'string') return '';
+
+  const lang = typeof language === 'string' && language.toLowerCase().startsWith('te') ? 'te' : 'en';
+  if (lang === 'te') {
+    return cleanTeluguSpeechText(text);
+  }
+
+  let cleaned = text;
+
+  // 1. HTML tags & entities
+  cleaned = cleaned
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, ' and ')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&lt;|&gt;/gi, ' ')
+    .replace(/&[a-z0-9#]+;/gi, ' ');
+
+  // 2. Markdown removal
+  cleaned = stripMarkdownAndNoise(cleaned);
+
+  // 3. URLs -> spoken domain ("dot")
+  cleaned = cleaned.replace(/https?:\/\/(?:www\.)?([a-zA-Z0-9.-]+)(?:\/[^\s]*)?/gi, (match, domain) => {
+    return domain.split('.').join(' dot ');
+  });
+  cleaned = cleaned.replace(/\b([a-zA-Z0-9-]+\.(?:gov|nic|in|org|com|edu)(?:\.in)?)\b/gi, (match) => {
+    return match.split('.').join(' dot ');
+  });
+
+  // 4. Currency formatting in English/mixed speech (preserve numbers cleanly)
+  cleaned = cleaned.replace(/(?:₹|Rs\.?|INR)\s*([0-9]+(?:\.[0-9]+)?)\s*(lakh|lakhs|crore|crores)\b/gi, '$1 $2 rupees');
+  cleaned = cleaned.replace(/(?:₹|Rs\.?|INR)\s*1(?!\d)(?!\s*(?:lakh|crore))/gi, '1 rupee');
+  cleaned = cleaned.replace(/(?:₹|Rs\.?|INR)\s*([0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?)\s*(?:\/-)?/gi, '$1 rupees');
+  cleaned = cleaned.replace(/\b([0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?)\s*\/-/g, '$1 rupees');
+  cleaned = cleaned.replace(/₹/g, ' rupees ');
+
+  // 5. Symbols -> natural spoken English words
+  cleaned = cleaned.replace(/&/g, ' and ');
+  cleaned = cleaned.replace(/([0-9]+(?:\.[0-9]+)?)\s*%/g, '$1 percent');
+  cleaned = cleaned.replace(/%/g, ' percent ');
+  cleaned = cleaned.replace(/(\d+)\s*[×]\s*(\d+)/g, '$1 by $2');
+  cleaned = cleaned.replace(/\b24\s*\/\s*7\b/g, '24 by 7');
+  cleaned = cleaned.replace(/([0-9]+)\+/g, '$1 plus');
+  cleaned = cleaned.replace(/\+/g, ' and ');
+  cleaned = cleaned.replace(/^\s*\/+\s*$/g, 'or');
+  cleaned = cleaned.replace(/(\S)\s*\/\s*(\S)/g, '$1 or $2');
+  cleaned = cleaned.replace(/\//g, ', ');
+
+  // 6. Separators & brackets
+  cleaned = cleaned.replace(/\|/g, ', ');
+  cleaned = cleaned.replace(/\(([^)]+)\)/g, ', $1, ');
+  cleaned = cleaned.replace(/\[([^\]]+)\]/g, ', $1, ');
+  cleaned = cleaned.replace(/\{([^}]+)\}/g, ', $1, ');
+
+  // 7. Decorative symbols, repeated punctuation & whitespace cleanup
+  return normalizeSpokenPunctuation(cleaned);
+}
+
+export const PIPER_MAX_TEXT_LENGTH = 2000;
+export const PIPER_SAFE_CHUNK_LENGTH = 1850;
+
+/**
+ * Splits Telugu speech text into chunks whose cleanTeluguSpeechText() output
+ * respects Piper's 2,000-character limit without dropping content.
+ *
+ * @param {string} text - Raw or pre-cleaned Telugu text
+ * @param {number} [maxCleanedChars=PIPER_SAFE_CHUNK_LENGTH] - Soft target (clamped <= 2000)
+ * @returns {string[]}
+ */
+export function splitTextForPiper(text, maxCleanedChars = PIPER_SAFE_CHUNK_LENGTH) {
+  if (!text || typeof text !== 'string' || !text.trim()) return [];
+  const limit = Math.min(Math.max(Number(maxCleanedChars) || PIPER_SAFE_CHUNK_LENGTH, 100), PIPER_MAX_TEXT_LENGTH);
+  const trimmed = text.trim();
+  if (cleanTeluguSpeechText(trimmed).length <= limit) {
+    return [trimmed];
+  }
+
+  const segments = trimmed.split(/(?<=[.!?।])\s+/).filter(Boolean);
+  const chunks = [];
+  let current = '';
+
+  const pushWordSlice = (token) => {
+    // Fallback for extremely long unspaced tokens
+    let piece = '';
+    for (const ch of token) {
+      const candidate = piece + ch;
+      if (piece && cleanTeluguSpeechText(candidate).length > limit) {
+        chunks.push(piece);
+        piece = ch;
+      } else {
+        piece = candidate;
+      }
+    }
+    if (piece) chunks.push(piece);
+  };
+
+  for (const seg of segments) {
+    const candidate = current ? `${current} ${seg}` : seg;
+    if (cleanTeluguSpeechText(candidate).length <= limit) {
+      current = candidate;
+      continue;
+    }
+
+    if (current) {
+      chunks.push(current);
+      current = '';
+    }
+
+    if (cleanTeluguSpeechText(seg).length <= limit) {
+      current = seg;
+      continue;
+    }
+
+    // Segment alone exceeds limit: split on whitespace
+    const words = seg.split(/\s+/).filter(Boolean);
+    for (const w of words) {
+      const next = current ? `${current} ${w}` : w;
+      if (cleanTeluguSpeechText(next).length <= limit) {
+        current = next;
+      } else {
+        if (current) {
+          chunks.push(current);
+          current = '';
+        }
+        if (cleanTeluguSpeechText(w).length <= limit) {
+          current = w;
+        } else {
+          pushWordSlice(w);
+        }
+      }
+    }
+  }
+
+  if (current) chunks.push(current);
+  return chunks;
+}
+
+/**
+ * Requests synthesized Telugu WAV audio from the local Piper backend endpoint.
+ *
+ * @param {string} text - Clean Telugu text to synthesize
+ * @param {Object} [options]
+ * @param {number} [options.timeoutMs=15000] - Timeout in milliseconds
+ * @param {AbortSignal} [options.signal] - Optional external abort signal
+ * @returns {Promise<{ audioUrl: string, blob: Blob, revoke: () => void }>}
+ */
+export async function fetchTeluguAudioFromPiper(text, options = {}) {
+  if (!text || typeof text !== 'string' || !text.trim()) {
+    const error = new Error('Text is required for audio synthesis');
+    error.code = 'EMPTY_TEXT';
+    throw error;
+  }
+
+  // Preprocess text to ensure natural Telugu pronunciation and strip problematic symbols
+  const speechReadyText = cleanTeluguSpeechText(text);
+  if (!speechReadyText) {
+    const error = new Error('Text is empty after sanitization');
+    error.code = 'EMPTY_TEXT';
+    throw error;
+  }
+
+  const timeoutMs = typeof options.timeoutMs === 'number' && options.timeoutMs > 0
+    ? options.timeoutMs
+    : 30000;
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => {
+    controller.abort(new Error('Audio synthesis timed out'));
+  }, timeoutMs);
+
+  let onAbortListener = null;
+  if (options.signal) {
+    if (options.signal.aborted) {
+      clearTimeout(timeoutId);
+      const error = new Error('Audio synthesis was cancelled');
+      error.code = 'ABORTED';
+      throw error;
+    }
+    onAbortListener = () => {
+      controller.abort(options.signal.reason || new Error('Audio synthesis was cancelled'));
+    };
+    options.signal.addEventListener('abort', onAbortListener, { once: true });
+  }
+
+  const baseUrl = typeof window !== 'undefined' ? '' : (process.env.TEST_BASE_URL || 'http://localhost:5173');
+
+  try {
+    const response = await fetch(`${baseUrl}/api/tts/piper`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        text: speechReadyText,
+        language: 'te'
+      }),
+      signal: controller.signal
+    });
+
+    if (!response.ok) {
+      let message = 'Failed to generate audio';
+      let code = response.status === 429 ? 'PIPER_BUSY' : `HTTP_${response.status}`;
+      try {
+        const errorData = await response.json();
+        if (errorData.error) message = errorData.error;
+        if (errorData.code) code = errorData.code;
+      } catch {
+        // Ignore JSON parse error
+      }
+      const error = new Error(message);
+      error.code = code;
+      error.status = response.status;
+      throw error;
+    }
+
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.includes('audio/wav') && !contentType.includes('audio/x-wav')) {
+      const error = new Error(`Invalid audio format received: ${contentType}`);
+      error.code = 'INVALID_CONTENT_TYPE';
+      throw error;
+    }
+
+    const blob = await response.blob();
+    if (blob.size < 44) {
+      const error = new Error('Received empty or corrupt audio file');
+      error.code = 'CORRUPT_AUDIO';
+      throw error;
+    }
+
+    let duration = null;
+    try {
+      if (typeof blob.slice === 'function') {
+        const slice = await blob.slice(0, 200).arrayBuffer();
+        duration = parseWavDuration(slice, blob.size);
+      } else if (typeof blob.arrayBuffer === 'function') {
+        const buf = await blob.arrayBuffer();
+        duration = parseWavDuration(buf, blob.size);
+      }
+    } catch {
+      // Ignore duration parse failure and fallback to player timing
+    }
+
+    const audioUrl = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(blob) : 'mock-blob-url';
+    return {
+      audioUrl,
+      blob,
+      duration,
+      revoke: () => {
+        try {
+          if (typeof URL.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(audioUrl);
+          }
+        } catch {
+          // Ignore
+        }
+      }
+    };
+  } catch (err) {
+    if (controller.signal.aborted && options.signal?.aborted) {
+      const error = new Error('Audio synthesis was cancelled');
+      error.code = 'ABORTED';
+      throw error;
+    }
+    if (controller.signal.aborted) {
+      const error = new Error('Audio synthesis timed out');
+      error.code = 'TIMEOUT';
+      error.status = 504;
+      throw error;
+    }
+    if (err.name === 'AbortError') {
+      const error = new Error('Audio synthesis was cancelled');
+      error.code = 'ABORTED';
+      throw error;
+    }
+    if (!err.code) {
+      err.code = 'BACKEND_UNAVAILABLE';
+      err.status = 503;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+    if (options.signal && onAbortListener) {
+      options.signal.removeEventListener('abort', onAbortListener);
+    }
+  }
+}
+
+
+let activeUtterance = null;
+let cachedVoices = [];
+
+/**
+ * Checks if browser supports SpeechSynthesis
+ * @returns {boolean}
+ */
+export function isSpeechSynthesisSupported() {
+  return typeof window !== 'undefined' &&
+    'speechSynthesis' in window &&
+    'SpeechSynthesisUtterance' in window;
+}
+
+/**
+ * Gets cached voices or requests from speechSynthesis
+ * @returns {SpeechSynthesisVoice[]}
+ */
+export function getAvailableVoices() {
+  if (!isSpeechSynthesisSupported()) return [];
+  if (cachedVoices.length > 0) return cachedVoices;
+  try {
+    cachedVoices = window.speechSynthesis.getVoices() || [];
+  } catch {
+    cachedVoices = [];
+  }
+  return cachedVoices;
+}
+
+// Pre-load voices if event is supported
+if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+  try {
+    cachedVoices = window.speechSynthesis.getVoices() || [];
+    window.speechSynthesis.onvoiceschanged = () => {
+      try {
+        cachedVoices = window.speechSynthesis.getVoices() || [];
+      } catch {
+        // Ignore
+      }
+    };
+  } catch {
+    // Ignore
+  }
+}
+
+/**
+ * Finds the best voice for the target language ('te' or 'en')
+ * @param {string} language - 'te' or 'en'
+ * @returns {{ voice: SpeechSynthesisVoice|null, hasVoice: boolean, notice: string }}
+ */
+export function findVoiceForLanguage(language = 'te') {
+  if (!isSpeechSynthesisSupported()) {
+    return {
+      voice: null,
+      hasVoice: false,
+      notice: language === 'te'
+        ? 'ఈ బ్రౌజర్‌లో వాయిస్ ప్లేబ్యాక్ అందుబాటులో లేదు.'
+        : 'Voice playback is not supported in this browser.'
+    };
+  }
+
+  const voices = getAvailableVoices();
+  const langKey = language.toLowerCase();
+
+  if (langKey.startsWith('te')) {
+    // Match Telugu voice (e.g. te-IN, or name contains 'telugu')
+    const teluguVoice = voices.find(
+      (v) => (v.lang && v.lang.toLowerCase().replace('_', '-').startsWith('te')) ||
+             (v.name && v.name.toLowerCase().includes('telugu'))
+    );
+
+    if (teluguVoice) {
+      return { voice: teluguVoice, hasVoice: true, notice: '' };
+    }
+
+    // Crucial: Do NOT speak Telugu using English voices (produces gibberish phonetics)
+    return {
+      voice: null,
+      hasVoice: false,
+      notice: 'ఈ పరికరంలో తెలుగు వాయిస్ అందుబాటులో లేదు. సమాధానం క్రింద చదవండి.'
+    };
+  }
+
+  // English: prefer en-IN, then any en-*
+  const enInVoice = voices.find(
+    (v) => v.lang && v.lang.toLowerCase().replace('_', '-') === 'en-in'
+  );
+  if (enInVoice) {
+    return { voice: enInVoice, hasVoice: true, notice: '' };
+  }
+
+  const anyEnVoice = voices.find(
+    (v) => v.lang && v.lang.toLowerCase().startsWith('en')
+  );
+  if (anyEnVoice) {
+    return { voice: anyEnVoice, hasVoice: true, notice: '' };
+  }
+
+  // Any default voice
+  const defaultVoice = voices.find((v) => v.default) || voices[0] || null;
+  return {
+    voice: defaultVoice,
+    hasVoice: Boolean(defaultVoice),
+    notice: ''
+  };
+}
+
+/**
+ * Cancels any currently playing or pending speech synthesis
+ */
+export function cancelSpeech() {
+  if (!isSpeechSynthesisSupported()) return;
+  try {
+    window.speechSynthesis.cancel();
+  } catch {
+    // Ignore
+  }
+  activeUtterance = null;
+}
+
+/**
+ * Pauses active browser speech synthesis
+ */
+export function pauseSpeech() {
+  if (!isSpeechSynthesisSupported()) return;
+  try {
+    window.speechSynthesis.pause();
+  } catch {
+    // Ignore
+  }
+}
+
+/**
+ * Resumes paused browser speech synthesis
+ */
+export function resumeSpeech() {
+  if (!isSpeechSynthesisSupported()) return;
+  try {
+    window.speechSynthesis.resume();
+  } catch {
+    // Ignore
+  }
+}
+
+/**
+ * Speaks the given text in Telugu or English
+ *
+ * @param {Object} options
+ * @param {string} options.text - Text to speak
+ * @param {string} [options.language='te'] - 'te' or 'en'
+ * @param {number} [options.rate=0.95] - Playback rate
+ * @param {number} [options.pitch=1.0] - Voice pitch
+ * @param {Function} [options.onStart] - Callback when speech begins
+ * @param {Function} [options.onBoundary] - Callback for word boundaries: (event) => void
+ * @param {Function} [options.onEnd] - Callback when speech finishes
+ * @param {Function} [options.onError] - Callback when speech fails
+ * @returns {boolean} Whether speech was initiated
+ */
+export function speakText({
+  text,
+  language = 'te',
+  rate = 0.95,
+  pitch = 1.0,
+  onStart,
+  onBoundary,
+  onEnd,
+  onError
+} = {}) {
+  if (!isSpeechSynthesisSupported()) {
+    if (onError) onError({ code: 'not-supported', message: 'SpeechSynthesis not supported' });
+    return false;
+  }
+
+  if (!text || !text.trim()) {
+    if (onError) onError({ code: 'empty-text', message: 'No text provided to speak' });
+    return false;
+  }
+
+  const speechReadyText = cleanTextForSpeech(text, language);
+  if (!speechReadyText) {
+    if (onError) onError({ code: 'empty-text', message: 'No speakable text provided' });
+    return false;
+  }
+
+  // Cancel prior playback
+  cancelSpeech();
+
+  const { voice, hasVoice, notice } = findVoiceForLanguage(language);
+
+  // If Telugu voice is missing, do not attempt to speak with English phonetics
+  if (language === 'te' && !hasVoice) {
+    if (onError) {
+      onError({
+        code: 'no-telugu-voice',
+        message: notice || 'ఈ పరికరంలో తెలుగు వాయిస్ అందుబాటులో లేదు.'
+      });
+    }
+    return false;
+  }
+
+  try {
+    const utterance = new SpeechSynthesisUtterance(speechReadyText);
+    utterance.lang = language === 'en' ? 'en-IN' : 'te-IN';
+    utterance.rate = rate;
+    utterance.pitch = pitch;
+
+    if (voice) {
+      utterance.voice = voice;
+    }
+
+    utterance.onstart = () => {
+      if (onStart) onStart();
+    };
+
+    if (onBoundary) {
+      utterance.onboundary = (evt) => {
+        onBoundary(evt);
+      };
+    }
+
+    utterance.onend = () => {
+      activeUtterance = null;
+      if (onEnd) onEnd();
+    };
+
+    utterance.onerror = (evt) => {
+      activeUtterance = null;
+      // 'canceled' / 'interrupted' is normal when user cancels or starts new speech
+      if (evt.error === 'canceled' || evt.error === 'interrupted') {
+        if (onEnd) onEnd();
+        return;
+      }
+      if (onError) {
+        onError({
+          code: evt.error || 'playback-failed',
+          message: 'Error during audio playback.'
+        });
+      }
+    };
+
+    activeUtterance = utterance;
+    window.speechSynthesis.speak(utterance);
+    return true;
+  } catch (err) {
+    activeUtterance = null;
+    if (onError) {
+      onError({
+        code: 'speak-exception',
+        message: err?.message || 'Failed to initiate speech synthesis.'
+      });
+    }
+    return false;
+  }
+}
+
+/**
+ * Returns the currently active SpeechSynthesisUtterance, if any
+ * @returns {SpeechSynthesisUtterance|null}
+ */
+export function getActiveUtterance() {
+  return activeUtterance;
+}
+
+/**
+ * Checks if speech is currently playing
+ * @returns {boolean}
+ */
+export function isSpeaking() {
+  if (!isSpeechSynthesisSupported()) return false;
+  return Boolean(window.speechSynthesis.speaking);
+}

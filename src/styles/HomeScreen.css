@@ -1,0 +1,704 @@
+/* ==========================================================================
+   GramAssist Home Screen Styling
+   Accessible, High-Contrast, Calm Civic Green Theme
+   ========================================================================== */
+
+.home-page-wrapper {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  background-color: var(--bg-page);
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+/* --------------------------------------------------------------------------
+   Header
+   -------------------------------------------------------------------------- */
+.site-header {
+  background-color: #ffffff;
+  border-bottom: 1.5px solid var(--border-soft);
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.04);
+  width: 100%;
+}
+
+.header-inner {
+  max-width: 1040px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 12px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  box-sizing: border-box;
+}
+
+.brand-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.brand-icon-wrapper {
+  width: 42px;
+  height: 42px;
+  border-radius: var(--radius-md);
+  background: var(--primary-light);
+  border: 1.5px solid var(--primary-border);
+  color: var(--primary-color);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.brand-title {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--primary-color);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+.brand-tagline {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-supporting);
+  display: block;
+  margin-top: 2px;
+}
+
+/* Language Selector */
+.language-selector {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #f1f5f9;
+  padding: 5px 10px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-soft);
+  flex-shrink: 0;
+}
+
+.lang-icon {
+  color: var(--text-supporting);
+}
+
+.lang-btn {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-supporting);
+  padding: 4px 8px;
+  border-radius: var(--radius-full);
+  transition: all 0.15s ease-in-out;
+}
+
+.lang-btn:hover {
+  color: var(--text-main);
+}
+
+.lang-btn.active {
+  background-color: #ffffff;
+  color: var(--primary-color);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+.lang-divider {
+  color: var(--border-strong);
+  font-size: 13px;
+  user-select: none;
+}
+
+/* --------------------------------------------------------------------------
+   Main Layout Container (Desktop / Laptop centered)
+   -------------------------------------------------------------------------- */
+.main-content-container {
+  max-width: 1040px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 30px 20px 40px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+  box-sizing: border-box;
+}
+
+/* --------------------------------------------------------------------------
+   Hero Section
+   -------------------------------------------------------------------------- */
+.hero-section {
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 8px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.greeting-pill {
+  display: inline-flex;
+  align-items: center;
+  background-color: var(--primary-light);
+  border: 1.5px solid var(--primary-border);
+  padding: 6px 18px;
+  border-radius: var(--radius-full);
+  margin-bottom: 12px;
+}
+
+.greeting-text {
+  font-size: 21px;
+  font-weight: 600;
+  color: var(--primary-color);
+}
+
+.main-question {
+  font-size: 30px;
+  font-weight: 700;
+  color: var(--text-main);
+  margin-bottom: 22px;
+  line-height: 1.3;
+  max-width: 700px;
+  word-break: break-word;
+}
+
+/* --------------------------------------------------------------------------
+   Voice Action Button (Primary Interaction)
+   -------------------------------------------------------------------------- */
+.voice-section {
+  margin: 4px 0 8px;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+.voice-action-container {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  max-width: min(100%, 460px);
+}
+
+.voice-btn-wrapper {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tap-cue {
+  position: absolute;
+  top: -18px;
+  left: 36px;
+  pointer-events: none;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: tapCueAnimation 2.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.tap-hand {
+  font-size: 24px;
+  line-height: 1;
+  display: inline-block;
+  transform: rotate(180deg);
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.2));
+}
+
+@keyframes tapCueAnimation {
+  0%, 100% {
+    transform: translateY(-4px);
+  }
+  35% {
+    /* Move gently toward the microphone */
+    transform: translateY(0px);
+  }
+  48% {
+    /* Simulate a tap/press on the microphone */
+    transform: translateY(7px) scale(0.92);
+  }
+  62% {
+    /* Move back slightly */
+    transform: translateY(-1px) scale(0.98);
+  }
+  78% {
+    transform: translateY(-4px) scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tap-cue {
+    animation: none;
+    transform: translateY(0);
+  }
+}
+
+.voice-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  background-color: var(--primary-color);
+  color: #ffffff;
+  padding: 16px 36px;
+  border-radius: var(--radius-full);
+  box-shadow: var(--shadow-mic);
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  min-width: 240px;
+  border: 2px solid rgba(255, 255, 255, 0.2);
+}
+
+.voice-btn:hover {
+  background-color: var(--primary-hover);
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-mic-hover);
+}
+
+.voice-btn:active {
+  background-color: var(--primary-active);
+  transform: translateY(1px);
+  box-shadow: 0 3px 10px -1px rgba(22, 101, 52, 0.3);
+}
+
+.voice-btn:focus-visible {
+  outline: 3px solid #22c55e;
+  outline-offset: 4px;
+}
+
+.mic-icon-circle {
+  width: 50px;
+  height: 50px;
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform 0.2s ease;
+}
+
+.voice-btn:hover .mic-icon-circle {
+  transform: scale(1.08);
+}
+
+.mic-svg {
+  color: #ffffff;
+}
+
+.voice-btn-text {
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.voice-supporting-text {
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--text-supporting);
+}
+
+/* --------------------------------------------------------------------------
+   Services Section & Divider
+   -------------------------------------------------------------------------- */
+.services-section {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+}
+
+.section-divider-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.divider-line {
+  flex: 1;
+  height: 1.5px;
+  background-color: var(--border-soft);
+  min-width: 8px;
+}
+
+.section-selection-title {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-align: center;
+  padding: 0 4px;
+}
+
+/* --------------------------------------------------------------------------
+   Service Cards Grid (3x2 Desktop, 2-Col Mobile)
+   -------------------------------------------------------------------------- */
+.services-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  width: 100%;
+}
+
+.services-grid > div {
+  min-width: 0;
+}
+
+.service-card {
+  width: 100%;
+  min-height: 104px;
+  background-color: var(--bg-card);
+  border: 1.5px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  text-align: left;
+  box-shadow: var(--shadow-card);
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.service-card:hover {
+  background-color: var(--bg-card-hover);
+  border-color: var(--border-hover);
+  transform: translateY(-3px);
+  box-shadow: var(--shadow-card-hover);
+}
+
+.service-card:active {
+  transform: translateY(0);
+}
+
+.service-card:focus-visible {
+  outline: 3px solid var(--primary-color);
+  outline-offset: 3px;
+}
+
+.card-icon-wrapper {
+  width: 50px;
+  height: 50px;
+  border-radius: var(--radius-sm);
+  background-color: var(--primary-light);
+  border: 1.5px solid var(--primary-border);
+  color: var(--primary-color);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform 0.2s ease, background-color 0.2s ease;
+}
+
+.service-card:hover .card-icon-wrapper {
+  transform: scale(1.05);
+  background-color: #dcfce7;
+}
+
+.card-text-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.card-title {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text-main);
+  line-height: 1.25;
+  word-break: break-word;
+}
+
+.card-subtitle {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-supporting);
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+/* --------------------------------------------------------------------------
+   Footer (Trust, Boundaries, Credits)
+   -------------------------------------------------------------------------- */
+.site-footer {
+  margin-top: auto;
+  border-top: 1px solid var(--border-soft);
+  background-color: #ffffff;
+  padding: 20px 20px;
+  text-align: center;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.footer-note {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--primary-color);
+  margin-bottom: 4px;
+  word-break: break-word;
+}
+
+.footer-disclaimer {
+  font-size: 13px;
+  color: var(--text-supporting);
+  max-width: 800px;
+  margin: 0 auto;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+/* --------------------------------------------------------------------------
+   Toast Banner Notification
+   -------------------------------------------------------------------------- */
+.toast-banner {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  background-color: #0f172a;
+  color: #f8fafc;
+  padding: 12px 20px;
+  border-radius: var(--radius-full);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.3);
+  z-index: 100;
+  animation: toastFadeIn 0.25s ease-out;
+  max-width: 90vw;
+  box-sizing: border-box;
+}
+
+@keyframes toastFadeIn {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 12px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.toast-content {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.toast-icon {
+  color: #4ade80;
+  flex-shrink: 0;
+}
+
+.toast-message {
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.toast-close-btn {
+  color: #94a3b8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  border-radius: 50%;
+  transition: color 0.15s ease;
+}
+
+.toast-close-btn:hover {
+  color: #ffffff;
+}
+
+/* --------------------------------------------------------------------------
+   Responsive Media Queries
+   -------------------------------------------------------------------------- */
+
+/* Tablet Screens (860px and below) */
+@media (max-width: 860px) {
+  .services-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+}
+
+/* Mobile Screens (640px and below) */
+@media (max-width: 640px) {
+  .header-inner {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  .brand-group {
+    gap: 6px;
+  }
+
+  .brand-icon-wrapper {
+    width: 32px;
+    height: 32px;
+  }
+
+  .brand-icon-wrapper svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .brand-title {
+    font-size: 18px;
+  }
+
+  .brand-tagline {
+    display: none;
+  }
+
+  .language-selector {
+    padding: 2px 6px;
+    gap: 2px;
+  }
+
+  .lang-icon {
+    display: none;
+  }
+
+  .lang-btn {
+    font-size: 12px;
+    padding: 2px 5px;
+  }
+
+  .main-content-container {
+    padding: 16px 12px 30px;
+    gap: 22px;
+  }
+
+  .greeting-pill {
+    padding: 4px 12px;
+    margin-bottom: 8px;
+  }
+
+  .greeting-text {
+    font-size: 16.5px;
+  }
+
+  .main-question {
+    font-size: 21px;
+    margin-bottom: 14px;
+    padding: 0;
+  }
+
+  .voice-btn-wrapper {
+    width: 100%;
+    max-width: 260px;
+  }
+
+  .tap-cue {
+    top: -16px;
+    left: 24px;
+  }
+
+  .tap-hand {
+    font-size: 21px;
+  }
+
+  .voice-btn {
+    min-width: 0;
+    width: 100%;
+    max-width: 260px;
+    padding: 12px 18px;
+    gap: 10px;
+  }
+
+  .mic-icon-circle {
+    width: 40px;
+    height: 40px;
+  }
+
+  .mic-icon-circle svg {
+    width: 24px;
+    height: 24px;
+  }
+
+  .voice-btn-text {
+    font-size: 20px;
+  }
+
+  .voice-supporting-text {
+    font-size: 15px;
+  }
+
+  .section-divider-bar {
+    gap: 8px;
+  }
+
+  .section-selection-title {
+    font-size: 15px;
+  }
+
+  .services-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .service-card {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 12px 10px;
+    gap: 8px;
+    min-height: 108px;
+  }
+
+  .card-icon-wrapper {
+    width: 38px;
+    height: 38px;
+  }
+
+  .card-icon-wrapper svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .card-title {
+    font-size: 16px;
+  }
+
+  .card-subtitle {
+    font-size: 11px;
+    line-height: 1.25;
+  }
+
+  .site-footer {
+    padding: 14px 12px;
+  }
+
+  .footer-note {
+    font-size: 12px;
+  }
+
+  .footer-disclaimer {
+    font-size: 10.5px;
+  }
+
+  .toast-banner {
+    bottom: 12px;
+    width: calc(100% - 24px);
+    border-radius: var(--radius-md);
+    padding: 10px 12px;
+  }
+
+  .toast-message {
+    font-size: 13px;
+  }
+}

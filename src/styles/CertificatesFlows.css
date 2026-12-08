@@ -1,0 +1,301 @@
+/* ==========================================================================
+   GramAssist Certificates Flow Styling
+   Follows EXACT same UI patterns as BankingFlows and SchemesFlows
+   Mobile-first, high-contrast, accessible, rural-friendly civic design
+   ========================================================================== */
+
+/* Choice Hub 4-Card Grid (2 columns on tablet/desktop, 1 column on mobile) */
+.certificates-hub-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  width: 100%;
+}
+
+@media (max-width: 640px) {
+  .certificates-hub-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+}
+
+.certificates-card {
+  width: 100%;
+  min-height: 120px;
+  background-color: var(--bg-card);
+  border: 1.5px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  padding: 18px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+  box-shadow: var(--shadow-card);
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  box-sizing: border-box;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.certificates-card:hover {
+  background-color: var(--bg-card-hover);
+  border-color: var(--border-hover);
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-card-hover);
+}
+
+.certificates-card:focus-visible {
+  outline: 3px solid var(--primary-color);
+  outline-offset: 3px;
+}
+
+.certificates-card-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  background-color: var(--primary-light);
+  border: 1.5px solid var(--primary-border);
+  color: var(--primary-color);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform 0.2s ease, background-color 0.2s ease;
+}
+
+.certificates-card:hover .certificates-card-icon {
+  transform: scale(1.08);
+  background-color: #e0e7ff;
+}
+
+.certificates-card-title {
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--text-main);
+  line-height: 1.3;
+}
+
+.certificates-card-subtitle {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-supporting);
+  line-height: 1.35;
+}
+
+/* Detail Box Container */
+.certificates-detail-box {
+  background-color: var(--bg-card);
+  border: 1.5px solid var(--border-soft);
+  border-radius: var(--radius-lg);
+  padding: 28px 22px;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.certificates-detail-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-bottom: 1.5px solid var(--border-soft);
+  padding-bottom: 16px;
+}
+
+.certificates-detail-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  background-color: var(--primary-light);
+  border: 1px solid var(--primary-border);
+  color: var(--primary-color);
+  font-size: 13px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 20px;
+}
+
+.certificates-detail-title {
+  font-size: 24px;
+  font-weight: 800;
+  color: var(--primary-color);
+  margin: 0;
+  line-height: 1.3;
+}
+
+.certificates-detail-subtitle {
+  font-size: 15px;
+  color: var(--text-supporting);
+  margin: 0;
+  line-height: 1.5;
+}
+
+/* Timeline & Info Badges */
+.timeline-card-highlight {
+  background: linear-gradient(135deg, #f0fdf4 0%, #ecfdf5 100%);
+  border: 1.5px solid #86efac;
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.timeline-badge-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #166534;
+  font-weight: 700;
+  font-size: 16px;
+}
+
+.timeline-card-desc {
+  margin: 0;
+  font-size: 14px;
+  color: #14532d;
+  line-height: 1.5;
+}
+
+/* Process Channel Cards (MeeSeva, Sachivalayam, Online) */
+.channel-cards-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.channel-card-item {
+  background-color: #ffffff;
+  border: 1.5px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+}
+
+.channel-card-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.channel-name {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text-main);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.channel-fee-badge {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 12px;
+  background-color: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1d4ed8;
+}
+
+.channel-desc {
+  margin: 0;
+  font-size: 14.5px;
+  color: var(--text-supporting);
+  line-height: 1.55;
+}
+
+/* Back to Hub Nav Button */
+.certificates-back-hub-btn {
+  width: 100%;
+  padding: 13px 18px;
+  border-radius: var(--radius-sm);
+  background-color: #f1f5f9;
+  border: 1.5px solid var(--border-soft);
+  color: var(--text-main);
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease-in-out;
+  margin-top: 6px;
+  text-align: center;
+}
+
+.certificates-back-hub-btn:hover {
+  background-color: var(--primary-light);
+  border-color: var(--primary-border);
+  color: var(--primary-color);
+}
+
+.certificates-back-hub-btn:focus-visible {
+  outline: 3px solid var(--primary-color);
+  outline-offset: 2px;
+}
+
+/* Action Pills for Cross Navigation */
+.certificates-action-pills-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.certificates-action-pill {
+  padding: 9px 14px;
+  border-radius: 20px;
+  background-color: var(--primary-light);
+  border: 1.5px solid var(--primary-border);
+  color: var(--primary-color);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.certificates-action-pill:hover {
+  background-color: var(--primary-color);
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+/* Callout Box (blue guidance) */
+.guidance-callout-box {
+  background-color: #f8fafc;
+  border: 1.5px solid #cbd5e1;
+  border-left: 4px solid var(--primary-color);
+  border-radius: var(--radius-sm);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.guidance-callout-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--primary-color);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.guidance-callout-text {
+  margin: 0;
+  font-size: 14.5px;
+  color: var(--text-main);
+  line-height: 1.55;
+}

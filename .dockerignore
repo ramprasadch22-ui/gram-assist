@@ -1,0 +1,13 @@
+node_modules
+dist
+dist-ssr
+.env
+.env.*
+.git
+test_output
+scripts
+__pycache__
+*.py[cod]
+.vscode
+.idea
+*.log

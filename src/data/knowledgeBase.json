@@ -1,0 +1,126 @@
+{
+  "version": "1.0.0",
+  "categories": [
+    {
+      "id": "schemes",
+      "name_te": "పథకాలు",
+      "name_en": "Government Schemes"
+    },
+    {
+      "id": "banking",
+      "name_te": "బ్యాంకింగ్",
+      "name_en": "Banking"
+    },
+    {
+      "id": "insurance",
+      "name_te": "బీమా",
+      "name_en": "Insurance"
+    },
+    {
+      "id": "certificates",
+      "name_te": "సర్టిఫికెట్లు",
+      "name_en": "Certificates & IDs"
+    }
+  ],
+  "entries": [
+    {
+      "id": "bank_account_opening",
+      "category_id": "banking",
+      "title_te": "బ్యాంక్ అకౌంట్ తెరవడం",
+      "title_en": "Opening a Bank Account",
+      "summary_te": "బ్యాంకులో పొదుపు ఖాతా (సేవింగ్స్ అకౌంట్) తెరవడం ద్వారా మీ డబ్బును సురక్షితంగా దాచుకోవచ్చు మరియు ప్రభుత్వ పథకాల ప్రయోజనాలను నేరుగా పొందవచ్చు.",
+      "summary_en": "Opening a savings bank account helps you keep your money safe and receive government scheme benefits directly into your account.",
+      "aliases": {
+        "te": [
+          "ఖాతా తెరవడం",
+          "బ్యాంక్ ఖాతా",
+          "సేవింగ్స్ అకౌంట్",
+          "కొత్త అకౌంట్",
+          "బ్యాంక్ అకౌంట్ ఎలా తీసుకోవాలి"
+        ],
+        "en": [
+          "bank account opening",
+          "open savings account",
+          "new bank account",
+          "create account"
+        ]
+      },
+      "intents": {
+        "eligibility": {
+          "question_te": "ఎవరైనా అకౌంట్ తెరవవచ్చా?",
+          "question_en": "Who can open a bank account?",
+          "answer_te": "భారతీయ పౌరులు ఎవరైనా బ్యాంకులో ఖాతా తెరవవచ్చు. 10 సంవత్సరాలు పైబడిన మైనర్లు, చదువు రాని వారు (నిరక్షరాస్యులు) మరియు వృద్ధులు కూడా తమ పేరిట సాధారణ సేవింగ్స్ లేదా జీరో బ్యాలెన్స్ (BSBDA) ఖాతా తెరవవచ్చు.",
+          "answer_en": "Any Indian resident can open a bank account. Minors above 10 years, illiterate individuals, and elderly persons can also open a savings or zero-balance Basic Savings Bank Deposit Account (BSBDA)."
+        },
+        "documents": {
+          "question_te": "అకౌంట్ తెరవడానికి ఏ పత్రాలు కావాలి?",
+          "question_en": "What documents are required to open an account?",
+          "answer_te": "గుర్తింపు మరియు చిరునామా ధ్రువీకరణ (KYC) కోసం ఆధార్ కార్డు లేదా ఓటర్ కార్డు, మరియు 2 పాస్‌పోర్ట్ సైజు ఫోటోలు ఉంటే సరిపోతుంది.",
+          "answer_en": "Proof of Identity and Address (Aadhaar Card or Voter ID) and 2 passport-size photographs are sufficient for KYC verification.",
+          "items": [
+            {
+              "name_te": "ఆధార్ కార్డు లేదా ఓటర్ ఐడీ కార్డు (గుర్తింపు మరియు చిరునామా రుజువు)",
+              "name_en": "Aadhaar Card or Voter ID Card (Officially Valid Document for KYC)",
+              "mandatory": true
+            },
+            {
+              "name_te": "2 పాస్‌పోర్ట్ సైజు ఫోటోలు",
+              "name_en": "2 Passport size photographs",
+              "mandatory": true
+            },
+            {
+              "name_te": "పాన్ కార్డు (లేకపోతే ఫారం 60 సమర్పించవచ్చు)",
+              "name_en": "PAN Card (If not available, Form 60 can be submitted)",
+              "mandatory": false
+            }
+          ]
+        },
+        "steps": {
+          "question_te": "ఎలా అకౌంట్ తెరవాలి?",
+          "question_en": "What are the steps to open an account?",
+          "answer_te": "సమీపంలోని బ్యాంకు లేదా బ్యాంక్ మిత్ర కేంద్రాన్ని సందర్శించి, దరఖాస్తు ఫారం నింపి, ఆధార్ మరియు ఫోటోలతో ధ్రువీకరణ పూర్తి చేయాలి.",
+          "answer_en": "Visit your nearest bank branch or Customer Service Point (Bank Mitra), fill the account opening form, and complete verification with Aadhaar and photos.",
+          "steps_list": [
+            {
+              "step_number": 1,
+              "text_te": "సమీపంలోని బ్యాంకు శాఖకు లేదా మీ గ్రామంలోని బ్యాంక్ మిత్ర (CSP) కేంద్రానికి వెళ్లండి.",
+              "text_en": "Visit the nearest bank branch or your village Bank Mitra (Customer Service Point)."
+            },
+            {
+              "step_number": 2,
+              "text_te": "ఖాతా దరఖాస్తు ఫారం (Account Opening Form) తీసుకోండి. అవసరమైతే బ్యాంకు సిబ్బంది సహాయం తీసుకోండి.",
+              "text_en": "Collect an Account Opening Form. Take help from bank staff if needed to fill it."
+            },
+            {
+              "step_number": 3,
+              "text_te": "దరఖాస్తు ఫారంతో పాటు ఆధార్ కార్డు జిరాక్స్ మరియు 2 పాస్‌పోర్ట్ ఫోటోలు జతచేయండి.",
+              "text_en": "Attach your Aadhaar copy and 2 passport photos with the application."
+            },
+            {
+              "step_number": 4,
+              "text_te": "బయోమెట్రిక్ లేదా సంతకం ద్వారా ధ్రువీకరణ పూర్తి చేసి బ్యాంకు పాస్‌బుక్ పొందండి.",
+              "text_en": "Complete biometric or signature verification and collect your bank passbook."
+            }
+          ]
+        },
+        "where": {
+          "question_te": "ఎక్కడ అకౌంట్ తెరవాలి?",
+          "question_en": "Where should I go to open an account?",
+          "answer_te": "మీ సమీపంలోని ప్రభుత్వ లేదా ప్రైవేట్ బ్యాంకు శాఖ, గ్రామీణ బ్యాంకు (RRB), లేదా గ్రామ పంచాయతీలోని బ్యాంక్ మిత్ర / కస్టమర్ సర్వీస్ పాయింట్ (CSP) వద్ద తెరవవచ్చు.",
+          "answer_en": "You can open an account at any nearby commercial bank branch, Regional Rural Bank (RRB), or village Bank Mitra / Customer Service Point (CSP)."
+        }
+      },
+      "important_notes": {
+        "te": "జీరో బ్యాలెన్స్ (BSBDA) ఖాతా తెరవడానికి కనీస నిల్వ (మినిమమ్ బ్యాలెన్స్) ఉంచాల్సిన అవసరం లేదు. దీనికి ఎటువంటి నిర్వహణ రుసుములు ఉండవు.",
+        "en": "Basic Savings Bank Deposit Accounts (BSBDA / Zero Balance) do not require a minimum balance and come with no maintenance charges."
+      },
+      "official_source": {
+        "authority_te": "రిజర్వ్ బ్యాంక్ ఆఫ్ ఇండియా (RBI)",
+        "authority_en": "Reserve Bank of India (RBI)",
+        "document_name": "Master Direction - Know Your Customer (KYC) Direction & FAQs on BSBDA",
+        "url": "https://www.rbi.org.in/Scripts/FAQView.aspx?Id=82"
+      },
+      "last_verified": "2026-03"
+    }
+  ]
+}
