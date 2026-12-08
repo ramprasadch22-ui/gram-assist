@@ -30,7 +30,6 @@ import {
 import { detectIntent as localRuleDetectIntent } from '../services/intentDetectionService';
 import { getAnswer } from '../services/answerRetrievalService';
 import {
-  speakText,
   cancelSpeech,
   pauseSpeech,
   resumeSpeech,
@@ -39,7 +38,10 @@ import {
   cleanTeluguSpeechText,
   cleanTextForSpeech,
   PIPER_SAFE_CHUNK_LENGTH,
-  splitTextForPiper
+  splitTextForPiper,
+  buildSpeechSegments,
+  calculateSegmentedWordTimings,
+  speakSegmentedText
 } from '../services/ttsService';
 import '../styles/VoiceButton.css';
 
@@ -253,6 +255,13 @@ export function buildSpeechPlan({
   if (!answerResult) return { spokenText: '', words: [] };
   const isTe = !language || language === 'te' || language.startsWith('te');
 
+  function detectSeparatorBreakHint(sep, nextWord) {
+    if (!sep || !sep.includes('\n')) return null;
+    if (/\n\s*\n/.test(sep)) return 'paragraph';
+    if (nextWord && /^(?:\d+[.)]|[-*+•●▪◦▸►➜➔→])$/.test(nextWord.trim())) return 'list';
+    return 'paragraph';
+  }
+
   function getSectionWords(text, sKey, sIdx = 0, startWIdx = 0) {
     if (!text) return [];
     const parts = text.split(/(\s+)/);
@@ -264,12 +273,15 @@ export function buildSpeechPlan({
       offset += p.length;
       if (p.trim().length > 0) {
         if (wordCount >= startWIdx) {
-          res.push({
+          const entry = {
             text: p,
             sectionKey: sKey,
             sectionIndex: sIdx,
             wordIndex: wordCount
-          });
+          };
+          const hint = detectSeparatorBreakHint(parts[i + 1], parts[i + 2]);
+          if (hint) entry.breakHint = hint;
+          res.push(entry);
         }
         wordCount++;
       }
@@ -461,14 +473,22 @@ export function buildSimpleSpeechPlan(text, sectionKey = 'clarification', startW
       if (wordCount >= startWordIndex) {
         const spokenStart = spokenTokens.join(' ').length + (spokenTokens.length > 0 ? 1 : 0);
         const spokenEnd = spokenStart + p.length;
-        words.push({
+        const entry = {
           text: p,
           sectionKey,
           sectionIndex: 0,
           wordIndex: wordCount,
           spokenCharStart: spokenStart,
           spokenCharEnd: spokenEnd
-        });
+        };
+        const nextSep = parts[i + 1];
+        const nextWord = parts[i + 2];
+        if (nextSep && nextSep.includes('\n')) {
+          if (/\n\s*\n/.test(nextSep)) entry.breakHint = 'paragraph';
+          else if (nextWord && /^(?:\d+[.)]|[-*+•●▪◦▸►➜➔→])$/.test(nextWord.trim())) entry.breakHint = 'list';
+          else entry.breakHint = 'paragraph';
+        }
+        words.push(entry);
         spokenTokens.push(p);
       }
       wordCount++;
@@ -612,19 +632,26 @@ export function prepareSpeechPlanForPlayback(plan, language = 'te', cleanFn = nu
     if (!cleanedFragment) continue;
 
     const subTokens = cleanedFragment.split(/\s+/).filter(Boolean);
+    let lastAddedIdx = -1;
     for (const sub of subTokens) {
       // Skip orphan standalone punctuation left behind after stripping wrappers/symbols
       if (/^[,.;:!?—–-]+$/.test(sub)) {
         continue;
       }
+      const wordMeta = { ...w };
+      delete wordMeta.breakHint;
       cleanedWords.push({
-        ...w,
+        ...wordMeta,
         text: sub,
         spokenCharStart: currentOffset,
         spokenCharEnd: currentOffset + sub.length
       });
+      lastAddedIdx = cleanedWords.length - 1;
       spokenTokens.push(sub);
       currentOffset += sub.length + 1;
+    }
+    if (w.breakHint && lastAddedIdx !== -1) {
+      cleanedWords[lastAddedIdx].breakHint = w.breakHint;
     }
   }
 
@@ -788,6 +815,7 @@ export default function VoiceButton({
   const audioPlayerRef = useRef(null);
   const audioBlobUrlRef = useRef(null);
   const audioAbortControllerRef = useRef(null);
+  const speechControllerRef = useRef(null);
   const currentPlayIdRef = useRef(0);
   const isPreparingAudioRef = useRef(false);
   const currentHighlightKeyRef = useRef(null);
@@ -832,6 +860,15 @@ export default function VoiceButton({
         // Ignore
       }
       audioAbortControllerRef.current = null;
+    }
+
+    if (speechControllerRef.current) {
+      try {
+        speechControllerRef.current.cancel();
+      } catch {
+        // Ignore
+      }
+      speechControllerRef.current = null;
     }
 
     cancelSpeech();
@@ -923,6 +960,24 @@ export default function VoiceButton({
       return;
     }
 
+    const highlightWordToken = (match, orderedWords = [], fallbackMatchFn = null) => {
+      if (!match) return;
+      let target = match;
+      if (!target.sectionKey && orderedWords.length > 0) {
+        target = (fallbackMatchFn ? orderedWords.find(fallbackMatchFn) : orderedWords.find((w) => w.sectionKey)) || null;
+      }
+      if (!target || !target.sectionKey) return;
+      const key = `${target.sectionKey}:${target.sectionIndex}:${target.wordIndex}`;
+      if (currentHighlightKeyRef.current !== key) {
+        currentHighlightKeyRef.current = key;
+        setHighlightState({
+          sectionKey: target.sectionKey,
+          sectionIndex: target.sectionIndex,
+          wordIndex: target.wordIndex
+        });
+      }
+    };
+
     // Case A: Telugu -> Use local Piper Neural TTS backend (/api/tts/piper)
     if (language === 'te') {
       isPreparingAudioRef.current = true;
@@ -955,8 +1010,22 @@ export default function VoiceButton({
             setIsPreparingAudio(true);
           }
 
-          const { audioUrl, duration: wavDuration } = await fetchTeluguAudioFromPiper(chunk.text, {
-            signal: abortController.signal
+          const chunkWords = chunk.words.length > 0 ? chunk.words : activePlan.words;
+          const chunkSegments = buildSpeechSegments(chunkWords, 'te');
+          const {
+            audioUrl,
+            duration: wavDuration,
+            segmentTimings
+          } = await fetchTeluguAudioFromPiper(chunk.text, {
+            signal: abortController.signal,
+            ...(chunkSegments.length > 0
+              ? {
+                  segments: chunkSegments.map((s) => ({
+                    text: s.text,
+                    pauseAfterMs: s.pauseAfterMs
+                  }))
+                }
+              : {})
           });
 
           // Guard: check if superseded while awaiting synthesis
@@ -973,16 +1042,9 @@ export default function VoiceButton({
           const audio = new Audio(audioUrl);
           audioPlayerRef.current = audio;
 
-          const chunkWords = chunk.words.length > 0 ? chunk.words : activePlan.words;
           const firstVisibleWord = chunkWords.find((w) => w.sectionKey);
           if (firstVisibleWord) {
-            const key = `${firstVisibleWord.sectionKey}:${firstVisibleWord.sectionIndex}:${firstVisibleWord.wordIndex}`;
-            currentHighlightKeyRef.current = key;
-            setHighlightState({
-              sectionKey: firstVisibleWord.sectionKey,
-              sectionIndex: firstVisibleWord.sectionIndex,
-              wordIndex: firstVisibleWord.wordIndex
-            });
+            highlightWordToken(firstVisibleWord, chunkWords);
           }
 
           let timedWords = [];
@@ -995,7 +1057,11 @@ export default function VoiceButton({
               }
             }
             if (dur && isFinite(dur) && dur > 0) {
-              timedWords = calculateWordTimings(chunkWords, dur);
+              if (chunkSegments.length > 0 && Array.isArray(segmentTimings) && segmentTimings.length === chunkSegments.length) {
+                timedWords = calculateSegmentedWordTimings(chunkSegments, segmentTimings, dur, calculateWordTimings);
+              } else {
+                timedWords = calculateWordTimings(chunkWords, dur);
+              }
             }
           };
 
@@ -1016,31 +1082,7 @@ export default function VoiceButton({
                 || (curTime >= timedWords[timedWords.length - 1].startTime ? timedWords[timedWords.length - 1] : null);
 
               if (match) {
-                if (match.sectionKey) {
-                  const key = `${match.sectionKey}:${match.sectionIndex}:${match.wordIndex}`;
-                  if (currentHighlightKeyRef.current !== key) {
-                    currentHighlightKeyRef.current = key;
-                    setHighlightState({
-                      sectionKey: match.sectionKey,
-                      sectionIndex: match.sectionIndex,
-                      wordIndex: match.wordIndex
-                    });
-                  }
-                } else {
-                  // If on a prefix token (e.g. "1.", "Where to apply:"), map to the upcoming section word
-                  const nextVisibleWord = timedWords.find((w) => w.startTime >= match.startTime && w.sectionKey);
-                  if (nextVisibleWord) {
-                    const key = `${nextVisibleWord.sectionKey}:${nextVisibleWord.sectionIndex}:${nextVisibleWord.wordIndex}`;
-                    if (currentHighlightKeyRef.current !== key) {
-                      currentHighlightKeyRef.current = key;
-                      setHighlightState({
-                        sectionKey: nextVisibleWord.sectionKey,
-                        sectionIndex: nextVisibleWord.sectionIndex,
-                        wordIndex: nextVisibleWord.wordIndex
-                      });
-                    }
-                  }
-                }
+                highlightWordToken(match, timedWords, (w) => w.startTime >= match.startTime && w.sectionKey);
               }
             }
 
@@ -1186,7 +1228,7 @@ export default function VoiceButton({
       return;
     }
 
-    // Case B: English -> Browser SpeechSynthesis with boundary synchronization
+    // Case B: English -> Segmented Browser SpeechSynthesis with natural pauses & boundary sync
     isPreparingAudioRef.current = false;
     setIsPreparingAudio(false);
 
@@ -1200,104 +1242,91 @@ export default function VoiceButton({
     setIsSpeakingAudio(true);
     hasFiredBoundaryRef.current = false;
 
+    const rawSegments = buildSpeechSegments(activePlan.words, 'en');
+    const englishSegments = rawSegments.length > 0
+      ? rawSegments
+      : [{
+          text: cleanedTextToSpeak,
+          words: activePlan.words,
+          pauseAfterMs: 0,
+          kind: 'sentence'
+        }];
+
     // Immediately highlight the first spoken word if available
     const firstVisibleEnglish = activePlan.words.find((w) => w.sectionKey);
     if (firstVisibleEnglish) {
-      const key = `${firstVisibleEnglish.sectionKey}:${firstVisibleEnglish.sectionIndex}:${firstVisibleEnglish.wordIndex}`;
-      currentHighlightKeyRef.current = key;
-      setHighlightState({
-        sectionKey: firstVisibleEnglish.sectionKey,
-        sectionIndex: firstVisibleEnglish.sectionIndex,
-        wordIndex: firstVisibleEnglish.wordIndex
-      });
+      highlightWordToken(firstVisibleEnglish, activePlan.words);
     }
 
-    // Fallback timer if browser SpeechSynthesis does not fire boundary events
-    let fallbackElapsed = 0;
-    const fallbackWordDurations = calculateWordTimings(activePlan.words, (activePlan.words.length * 0.45));
-    fallbackTimerRef.current = setInterval(() => {
-      if (playId !== currentPlayIdRef.current) {
-        clearInterval(fallbackTimerRef.current);
-        return;
-      }
-      if (hasFiredBoundaryRef.current) {
+    let segmentBoundaryFired = false;
+
+    const clearFallbackTimer = () => {
+      if (fallbackTimerRef.current) {
         clearInterval(fallbackTimerRef.current);
         fallbackTimerRef.current = null;
-        return;
       }
-      fallbackElapsed += 0.08;
-      const match = fallbackWordDurations.find((w) => fallbackElapsed >= w.startTime && fallbackElapsed < w.endTime);
-      if (match) {
-        if (match.sectionKey) {
-          const key = `${match.sectionKey}:${match.sectionIndex}:${match.wordIndex}`;
-          if (currentHighlightKeyRef.current !== key) {
-            currentHighlightKeyRef.current = key;
-            setHighlightState({
-              sectionKey: match.sectionKey,
-              sectionIndex: match.sectionIndex,
-              wordIndex: match.wordIndex
-            });
-          }
-        } else {
-          const nextVisibleWord = fallbackWordDurations.find((w) => w.startTime >= fallbackElapsed && w.sectionKey);
-          if (nextVisibleWord) {
-            const key = `${nextVisibleWord.sectionKey}:${nextVisibleWord.sectionIndex}:${nextVisibleWord.wordIndex}`;
-            if (currentHighlightKeyRef.current !== key) {
-              currentHighlightKeyRef.current = key;
-              setHighlightState({
-                sectionKey: nextVisibleWord.sectionKey,
-                sectionIndex: nextVisibleWord.sectionIndex,
-                wordIndex: nextVisibleWord.wordIndex
-              });
-            }
-          }
-        }
-      }
-    }, 80);
+    };
 
-    speakText({
-      text: cleanedTextToSpeak,
-      language,
-      onStart: () => {
-        if (playId === currentPlayIdRef.current) {
-          setIsSpeakingAudio(true);
-          setIsPausedAudio(false);
+    const startSegmentFallbackTimer = (seg) => {
+      clearFallbackTimer();
+      const segWords = seg?.words || [];
+      if (segWords.length === 0) return;
+
+      let fallbackElapsed = 0;
+      const fallbackWordDurations = calculateWordTimings(segWords, Math.max(segWords.length * 0.42, 0.6));
+      fallbackTimerRef.current = setInterval(() => {
+        if (playId !== currentPlayIdRef.current) {
+          clearFallbackTimer();
+          return;
         }
-      },
-      onBoundary: (evt) => {
+        if (segmentBoundaryFired) {
+          clearFallbackTimer();
+          return;
+        }
+        fallbackElapsed += 0.08;
+        const match = fallbackWordDurations.find((w) => fallbackElapsed >= w.startTime && fallbackElapsed < w.endTime);
+        if (match) {
+          highlightWordToken(match, fallbackWordDurations, (w) => w.startTime >= fallbackElapsed && w.sectionKey);
+        }
+      }, 80);
+    };
+
+    speechControllerRef.current = speakSegmentedText({
+      segments: englishSegments,
+      language,
+      onSegmentStart: (seg) => {
         if (playId !== currentPlayIdRef.current) return;
+        segmentBoundaryFired = false;
+        setIsSpeakingAudio(true);
+        setIsPausedAudio(false);
+
+        const segWords = seg?.words || [];
+        const firstSegVisible = segWords.find((w) => w.sectionKey);
+        if (firstSegVisible) {
+          highlightWordToken(firstSegVisible, segWords);
+        }
+        startSegmentFallbackTimer(seg);
+      },
+      onBoundary: (evt, seg) => {
+        if (playId !== currentPlayIdRef.current) return;
+        segmentBoundaryFired = true;
         hasFiredBoundaryRef.current = true;
+        clearFallbackTimer();
+
+        const segWords = seg?.words || [];
+        if (segWords.length === 0) return;
+
         const charIndex = typeof evt.charIndex === 'number' ? evt.charIndex : 0;
-        const match = activePlan.words.find((w) => charIndex >= w.spokenCharStart && charIndex < w.spokenCharEnd)
-          || activePlan.words.find((w) => charIndex <= w.spokenCharEnd)
-          || activePlan.words[activePlan.words.length - 1];
+        const match = segWords.find((w) => charIndex >= w.segCharStart && charIndex < w.segCharEnd)
+          || segWords.find((w) => charIndex <= w.segCharEnd)
+          || segWords[segWords.length - 1];
 
         if (match) {
-          if (match.sectionKey) {
-            const key = `${match.sectionKey}:${match.sectionIndex}:${match.wordIndex}`;
-            if (currentHighlightKeyRef.current !== key) {
-              currentHighlightKeyRef.current = key;
-              setHighlightState({
-                sectionKey: match.sectionKey,
-                sectionIndex: match.sectionIndex,
-                wordIndex: match.wordIndex
-              });
-            }
-          } else {
-            const nextVisibleWord = activePlan.words.find((w) => w.spokenCharStart >= charIndex && w.sectionKey);
-            if (nextVisibleWord) {
-              const key = `${nextVisibleWord.sectionKey}:${nextVisibleWord.sectionIndex}:${nextVisibleWord.wordIndex}`;
-              if (currentHighlightKeyRef.current !== key) {
-                currentHighlightKeyRef.current = key;
-                setHighlightState({
-                  sectionKey: nextVisibleWord.sectionKey,
-                  sectionIndex: nextVisibleWord.sectionIndex,
-                  wordIndex: nextVisibleWord.wordIndex
-                });
-              }
-            }
-          }
+          highlightWordToken(match, segWords, (w) => w.segCharStart >= charIndex && w.sectionKey);
         }
+      },
+      onPauseStart: () => {
+        clearFallbackTimer();
       },
       onEnd: () => {
         if (playId === currentPlayIdRef.current) {
@@ -1322,7 +1351,11 @@ export default function VoiceButton({
         setIsPausedAudio(true);
       }
     } else {
-      pauseSpeech();
+      if (speechControllerRef.current) {
+        speechControllerRef.current.pause();
+      } else {
+        pauseSpeech();
+      }
       setIsPausedAudio(true);
     }
   };
@@ -1334,7 +1367,11 @@ export default function VoiceButton({
         setIsPausedAudio(false);
       }
     } else {
-      resumeSpeech();
+      if (speechControllerRef.current) {
+        speechControllerRef.current.resume();
+      } else {
+        resumeSpeech();
+      }
       setIsPausedAudio(false);
     }
   };

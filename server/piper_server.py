@@ -30,6 +30,8 @@ DEFAULT_CONFIG_PATH = r"C:\Users\Raviteja\Downloads\te_IN-maya-medium.onnx.json"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 5002
 MAX_TEXT_LENGTH = 2000
+MAX_SEGMENTS = 100
+MAX_SEGMENT_PAUSE_MS = 1200
 MAX_BODY_SIZE = 100 * 1024  # 100 KB
 
 MODEL_PATH = os.getenv("PIPER_MODEL_PATH", DEFAULT_MODEL_PATH)
@@ -253,6 +255,7 @@ class PiperHTTPRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Expose-Headers", "X-Piper-Segment-Timings")
 
     def _send_json_response(self, status_code, data):
         """Helper to send a JSON response."""
@@ -321,26 +324,71 @@ class PiperHTTPRequestHandler(BaseHTTPRequestHandler):
             self._send_json_response(400, {"error": "Malformed JSON payload"})
             return
 
-        # 3. Validate text
-        text = data.get("text")
-        if text is None:
-            self._send_json_response(400, {"error": "Missing 'text' field in JSON body"})
-            return
+        # 3. Validate text / optional structured segments
+        raw_segments = data.get("segments")
+        cleaned_segments = None
 
-        if not isinstance(text, str):
-            self._send_json_response(400, {"error": "Field 'text' must be a string"})
-            return
+        if raw_segments is not None:
+            if not isinstance(raw_segments, list) or len(raw_segments) == 0 or len(raw_segments) > MAX_SEGMENTS:
+                self._send_json_response(400, {
+                    "error": f"Field 'segments' must be a non-empty list of at most {MAX_SEGMENTS} items"
+                })
+                return
 
-        trimmed_text = text.strip()
-        if not trimmed_text:
-            self._send_json_response(400, {"error": "Text cannot be empty or whitespace only"})
-            return
+            parsed_segments = []
+            total_raw_len = 0
+            for seg in raw_segments:
+                if not isinstance(seg, dict) or not isinstance(seg.get("text"), str):
+                    self._send_json_response(400, {"error": "Each segment must be an object with a string 'text' field"})
+                    return
+                seg_text = seg["text"].strip()
+                total_raw_len += len(seg_text) + 1
+                try:
+                    raw_pause = float(seg.get("pauseAfterMs", 0) or 0)
+                except (TypeError, ValueError):
+                    raw_pause = 0.0
+                pause_ms = max(0.0, min(raw_pause, float(MAX_SEGMENT_PAUSE_MS)))
+                cleaned_seg = clean_telugu_tts_text(seg_text) if seg_text else ""
+                parsed_segments.append((cleaned_seg, pause_ms))
 
-        if len(trimmed_text) > MAX_TEXT_LENGTH:
-            self._send_json_response(400, {
-                "error": f"Text exceeds maximum allowed length of {MAX_TEXT_LENGTH} characters"
-            })
-            return
+            if total_raw_len > MAX_TEXT_LENGTH:
+                self._send_json_response(400, {
+                    "error": f"Combined segments exceed maximum allowed length of {MAX_TEXT_LENGTH} characters"
+                })
+                return
+
+            if not any(seg_text for seg_text, _ in parsed_segments):
+                self._send_json_response(400, {"error": "Segments are empty after sanitization"})
+                return
+
+            cleaned_segments = parsed_segments
+            speech_text = None
+        else:
+            text = data.get("text")
+            if text is None:
+                self._send_json_response(400, {"error": "Missing 'text' field in JSON body"})
+                return
+
+            if not isinstance(text, str):
+                self._send_json_response(400, {"error": "Field 'text' must be a string"})
+                return
+
+            trimmed_text = text.strip()
+            if not trimmed_text:
+                self._send_json_response(400, {"error": "Text cannot be empty or whitespace only"})
+                return
+
+            if len(trimmed_text) > MAX_TEXT_LENGTH:
+                self._send_json_response(400, {
+                    "error": f"Text exceeds maximum allowed length of {MAX_TEXT_LENGTH} characters"
+                })
+                return
+
+            # Clean text for natural Telugu pronunciation
+            speech_text = clean_telugu_tts_text(trimmed_text)
+            if not speech_text:
+                self._send_json_response(400, {"error": "Text is empty after sanitization"})
+                return
 
         # 4. Acquire bounded lock to prevent request backlog
         # Non-blocking acquisition: if synthesis is already in progress, immediately return HTTP 429 PIPER_BUSY
@@ -352,22 +400,68 @@ class PiperHTTPRequestHandler(BaseHTTPRequestHandler):
             })
             return
 
-        # Clean text for natural Telugu pronunciation
-        speech_text = clean_telugu_tts_text(trimmed_text)
-        if not speech_text:
-            self._send_json_response(400, {"error": "Text is empty after sanitization"})
-            return
-
         try:
             buf = io.BytesIO()
-            with wave.open(buf, "wb") as wav_file:
-                voice_model.synthesize_wav(speech_text, wav_file)
+            segment_timings = None
+
+            if cleaned_segments is not None:
+                last_non_empty_idx = max(
+                    idx for idx, (seg_txt, _) in enumerate(cleaned_segments) if seg_txt
+                )
+                wav_configured = False
+                sample_rate = 22050
+                sample_width = 2
+                sample_channels = 1
+                segment_timings = []
+
+                with wave.open(buf, "wb") as wav_file:
+                    for idx, (seg_txt, pause_ms) in enumerate(cleaned_segments):
+                        if not seg_txt:
+                            segment_timings.append([0.0, 0.0])
+                            continue
+
+                        seg_bytes = 0
+                        for audio_chunk in voice_model.synthesize(seg_txt):
+                            if not wav_configured:
+                                sample_rate = audio_chunk.sample_rate
+                                sample_width = audio_chunk.sample_width
+                                sample_channels = audio_chunk.sample_channels
+                                wav_file.setframerate(sample_rate)
+                                wav_file.setsampwidth(sample_width)
+                                wav_file.setnchannels(sample_channels)
+                                wav_configured = True
+
+                            pcm_bytes = audio_chunk.audio_int16_bytes
+                            wav_file.writeframes(pcm_bytes)
+                            seg_bytes += len(pcm_bytes)
+
+                        bytes_per_sec = sample_rate * sample_width * sample_channels
+                        speech_ms = round((seg_bytes / bytes_per_sec) * 1000.0, 2) if (wav_configured and bytes_per_sec > 0) else 0.0
+                        actual_pause_ms = 0.0
+
+                        if wav_configured and pause_ms > 0 and idx < last_non_empty_idx:
+                            silence_frames = int(round(sample_rate * (pause_ms / 1000.0)))
+                            if silence_frames > 0:
+                                wav_file.writeframes(b"\x00" * (silence_frames * sample_width * sample_channels))
+                                actual_pause_ms = round((silence_frames / sample_rate) * 1000.0, 2)
+
+                        segment_timings.append([speech_ms, actual_pause_ms])
+
+                if not wav_configured:
+                    self._send_json_response(400, {"error": "No audio generated from segments"})
+                    return
+            else:
+                with wave.open(buf, "wb") as wav_file:
+                    voice_model.synthesize_wav(speech_text, wav_file)
+
             wav_bytes = buf.getvalue()
 
             self.send_response(200)
             self._send_cors_headers()
             self.send_header("Content-Type", "audio/wav")
             self.send_header("Content-Length", str(len(wav_bytes)))
+            if segment_timings is not None:
+                self.send_header("X-Piper-Segment-Timings", json.dumps(segment_timings))
             self.end_headers()
             self.wfile.write(wav_bytes)
 

@@ -84,7 +84,12 @@ export async function checkPiperHealth(timeoutMs = 1500) {
  * @returns {Promise<{ buffer: Buffer, contentType: string }>}
  */
 export async function synthesizeTeluguAudio(text, options = {}) {
-  if (!text || typeof text !== 'string' || !text.trim()) {
+  const hasSegments = Array.isArray(options.segments) && options.segments.length > 0;
+  const fallbackText = typeof text === 'string' && text.trim()
+    ? text.trim()
+    : (hasSegments ? options.segments.map((s) => (s?.text || '').trim()).filter(Boolean).join(' ') : '');
+
+  if (!fallbackText) {
     const error = new Error('Text is required and cannot be empty');
     error.statusCode = 400;
     error.code = 'INVALID_TEXT';
@@ -94,6 +99,14 @@ export async function synthesizeTeluguAudio(text, options = {}) {
   const timeoutMs = options.timeoutMs || getPiperTimeoutMs();
   const baseUrl = getPiperServiceUrl();
   const url = `${baseUrl}/synthesize`;
+
+  const payload = { text: fallbackText };
+  if (hasSegments) {
+    payload.segments = options.segments.map((seg) => ({
+      text: typeof seg?.text === 'string' ? seg.text.trim() : '',
+      pauseAfterMs: Math.min(Math.max(Math.round(Number(seg?.pauseAfterMs) || 0), 0), 1200)
+    }));
+  }
 
   let response;
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
@@ -107,7 +120,7 @@ export async function synthesizeTeluguAudio(text, options = {}) {
       headers: {
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ text: text.trim() }),
+      body: JSON.stringify(payload),
       signal
     });
   } catch (err) {
@@ -178,8 +191,22 @@ export async function synthesizeTeluguAudio(text, options = {}) {
     throw error;
   }
 
+  let segmentTimings = null;
+  const rawTimings = response.headers.get('x-piper-segment-timings');
+  if (rawTimings) {
+    try {
+      const parsed = JSON.parse(rawTimings);
+      if (Array.isArray(parsed)) {
+        segmentTimings = parsed;
+      }
+    } catch {
+      // Ignore malformed timing header
+    }
+  }
+
   return {
     buffer,
-    contentType: 'audio/wav'
+    contentType: 'audio/wav',
+    segmentTimings
   };
 }

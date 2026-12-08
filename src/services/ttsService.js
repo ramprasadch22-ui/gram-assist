@@ -336,6 +336,280 @@ export const PIPER_MAX_TEXT_LENGTH = 2000;
 export const PIPER_SAFE_CHUNK_LENGTH = 1850;
 
 /**
+ * Tuned natural pause durations (in milliseconds) per language & engine.
+ * Note: Piper te_IN-maya-medium already embeds ~550-630ms lead/trail silence across
+ * separate synthesize chunks, so Telugu extra silence is calibrated carefully to avoid sluggishness.
+ */
+export const SPEECH_PAUSE_MS = {
+  te: {
+    heading: 360,
+    section: 280,
+    paragraph: 280,
+    point: 220,
+    sentence: 40,
+    label: 0,
+    listClause: 60
+  },
+  en: {
+    heading: 650,
+    section: 520,
+    paragraph: 520,
+    point: 460,
+    sentence: 260,
+    label: 220,
+    listClause: 220
+  }
+};
+
+const ENGLISH_ABBREV_REGEX = /^(?:dr|mr|mrs|ms|prof|st|sr|jr|no|rs|etc|vs|approx|eg|ie|e\.g|i\.e)\.?$/i;
+
+function isSentenceEndingToken(tokenText, language = 'en') {
+  if (!tokenText || typeof tokenText !== 'string') return false;
+  if (!/[.!?।]$/.test(tokenText)) return false;
+  if (/^\d+\.$/.test(tokenText)) return false; // List item number handled separately
+  if (language === 'te' && /^రూ\.$/.test(tokenText)) return false;
+  if (language === 'en') {
+    const cleanWord = tokenText.replace(/[()[\]"']/g, '');
+    if (ENGLISH_ABBREV_REGEX.test(cleanWord)) return false;
+  }
+  return true;
+}
+
+function finalizeSegmentText(tokens, { isPointSegment = false } = {}) {
+  if (!tokens || tokens.length === 0) return '';
+  const texts = tokens.map((t) => t.text);
+
+  // Use comma phrasing on leading list item numbers ("1." -> "1,") when point text follows
+  // so Piper/WebSpeech flows smoothly ("one, Aadhaar card") instead of dropping pitch on "1."
+  if (isPointSegment && texts.length > 1 && /^\d+\.$/.test(texts[0])) {
+    texts[0] = texts[0].replace(/\.$/, ',');
+  }
+
+  let joined = texts.join(' ').replace(/\s+/g, ' ').trim();
+  if (!joined) return '';
+
+  // Ensure headings, points, labels, and sections close with terminal cadence
+  if (/[,;:]$/.test(joined)) {
+    joined = `${joined.slice(0, -1)}.`;
+  } else if (!/[.!?।]$/.test(joined)) {
+    joined = `${joined}.`;
+  }
+  return joined;
+}
+
+/**
+ * Converts a prepared speech plan's words array into natural spoken segments with
+ * calibrated pause durations (headings, sections/paragraphs, numbered/bulleted points,
+ * section labels, sentences, and list clauses) while preserving segCharStart/segCharEnd
+ * offsets relative to each segment's spoken text.
+ *
+ * @param {Array<Object>} words - Prepared words from prepareSpeechPlanForPlayback()
+ * @param {string} [language='te'] - 'te' or 'en'
+ * @returns {Array<{ text: string, words: Array<Object>, pauseAfterMs: number, kind: string }>}
+ */
+export function buildSpeechSegments(words, language = 'te') {
+  if (!Array.isArray(words) || words.length === 0) return [];
+  const lang = typeof language === 'string' && language.toLowerCase().startsWith('te') ? 'te' : 'en';
+  const pauses = SPEECH_PAUSE_MS[lang];
+
+  const segments = [];
+  let currentWords = [];
+  let currentKind = 'sentence';
+  let currentIsPoint = false;
+
+  const computeOffsetsForSegment = (segText, segWords, isPointSeg) => {
+    // Recompute exact segCharStart/segCharEnd per token inside segText
+    let cursor = 0;
+    return segWords.map((w, idx) => {
+      let tokenText = w.text;
+      if (idx === 0 && isPointSeg && segWords.length > 1 && /^\d+\.$/.test(tokenText)) {
+        tokenText = tokenText.replace(/\.$/, ',');
+      } else if (idx === segWords.length - 1 && /[,;:]$/.test(tokenText)) {
+        tokenText = `${tokenText.slice(0, -1)}.`;
+      }
+      const pos = segText.indexOf(tokenText, cursor);
+      const start = pos !== -1 ? pos : cursor;
+      const end = start + tokenText.length;
+      cursor = end;
+      return {
+        ...w,
+        segCharStart: start,
+        segCharEnd: end
+      };
+    });
+  };
+
+  const flushSegment = (pauseAfterMs, kindOverride = null) => {
+    if (currentWords.length === 0) return;
+    const isPointSeg = currentIsPoint;
+    const text = finalizeSegmentText(currentWords, { isPointSegment: isPointSeg });
+    if (text) {
+      const wordsWithOffsets = computeOffsetsForSegment(text, currentWords, isPointSeg);
+      segments.push({
+        text,
+        words: wordsWithOffsets,
+        pauseAfterMs,
+        kind: kindOverride || currentKind
+      });
+    }
+    currentWords = [];
+    currentIsPoint = false;
+  };
+
+  let activeSectionKey = null;
+  let activeSectionIndex = null;
+
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const nextW = i + 1 < words.length ? words[i + 1] : null;
+
+    // Detect entry into a new prefix or new section/item
+    if (w.sectionKey === null) {
+      if (currentWords.length > 0 && currentWords[currentWords.length - 1].sectionKey !== null) {
+        let pauseMs = pauses.section;
+        if (activeSectionKey === 'title') pauseMs = pauses.heading;
+        else if (activeSectionKey === 'keyPoints') pauseMs = pauses.point;
+        else if (activeSectionKey === 'summary') pauseMs = pauses.section;
+        flushSegment(pauseMs, activeSectionKey || 'section');
+      }
+    } else if (
+      currentWords.length > 0 &&
+      currentWords.some((cw) => cw.sectionKey !== null) &&
+      activeSectionKey !== null &&
+      (w.sectionKey !== activeSectionKey || w.sectionIndex !== activeSectionIndex)
+    ) {
+      let pauseMs = pauses.section;
+      if (activeSectionKey === 'title') pauseMs = pauses.heading;
+      else if (activeSectionKey === 'keyPoints') pauseMs = pauses.point;
+      flushSegment(pauseMs, activeSectionKey);
+    }
+
+    if (currentWords.length === 0 && /^\d+\.$/.test(w.text)) {
+      currentIsPoint = true;
+      if (w.sectionKey === null) {
+        currentKind = 'keyPoints';
+      }
+    }
+
+    if (w.sectionKey !== null) {
+      activeSectionKey = w.sectionKey;
+      activeSectionIndex = w.sectionIndex;
+      if (w.sectionKey === 'keyPoints' && currentWords.some((cw) => cw.sectionKey === null && /^\d+\.$/.test(cw.text))) {
+        currentIsPoint = true;
+      }
+    } else if (currentWords.length === 0 && !/^\d+\.$/.test(w.text)) {
+      currentKind = 'label';
+    }
+
+    if (w.sectionKey !== null && currentWords.length === 0) {
+      currentKind = w.sectionKey;
+    }
+
+    currentWords.push(w);
+
+    // 1. Finish section-label prefix (e.g. "Where to apply:" / "దరఖాస్తు కేంద్రం:") cleanly before its value
+    if (w.sectionKey === null && !/^\d+\.$/.test(w.text) && nextW && nextW.sectionKey !== null) {
+      flushSegment(pauses.label, 'label');
+      continue;
+    }
+
+    // 2. Standalone text paragraph/list break hints (e.g. multi-line clarification or notes)
+    if (w.breakHint === 'paragraph' && nextW) {
+      flushSegment(pauses.paragraph, 'paragraph');
+      continue;
+    }
+    if (w.breakHint === 'list' && nextW) {
+      flushSegment(pauses.point, 'listItem');
+      continue;
+    }
+    if (w.breakHint === 'heading' && nextW) {
+      flushSegment(pauses.heading, 'heading');
+      continue;
+    }
+
+    // 3. Explicit clause boundary on semicolon when followed by substantial text in the same block
+    if (w.text.endsWith(';') && nextW && nextW.sectionKey === w.sectionKey && nextW.sectionIndex === w.sectionIndex) {
+      flushSegment(pauses.listClause, 'listClause');
+      continue;
+    }
+
+    // 4. Sentence ending inside the same section/point
+    if (
+      isSentenceEndingToken(w.text, lang) &&
+      nextW &&
+      nextW.sectionKey === w.sectionKey &&
+      nextW.sectionIndex === w.sectionIndex
+    ) {
+      flushSegment(pauses.sentence, 'sentence');
+    }
+  }
+
+  flushSegment(0, activeSectionKey || currentKind);
+
+  // Ensure the final non-empty segment never appends trailing silence
+  if (segments.length > 0) {
+    segments[segments.length - 1].pauseAfterMs = 0;
+  }
+
+  return segments;
+}
+
+/**
+ * Distributes audio playback timeline accurately across speech segments using measured
+ * [speechMs, pauseMs] timings returned by Piper so blue word highlighting stays synced
+ * with actual audio and holds steadily during inter-segment pauses.
+ *
+ * @param {Array<{ words: Array<Object>, pauseAfterMs: number }>} segments
+ * @param {Array<[number, number]>|null} segmentTimings - Array of [speechMs, pauseMs]
+ * @param {number} totalDuration - Actual WAV duration in seconds
+ * @param {Function} weightTimingsFn - Weight-distribution helper (words, duration) => timedWords
+ * @returns {Array<Object>}
+ */
+export function calculateSegmentedWordTimings(segments, segmentTimings, totalDuration, weightTimingsFn) {
+  if (!Array.isArray(segments) || segments.length === 0 || !totalDuration || totalDuration <= 0) {
+    return [];
+  }
+
+  const hasExactTimings =
+    Array.isArray(segmentTimings) &&
+    segmentTimings.length === segments.length &&
+    segmentTimings.every((pair) => Array.isArray(pair) && pair.length >= 2 && Number(pair[0]) >= 0);
+
+  if (!hasExactTimings) {
+    const allWords = segments.flatMap((s) => s.words);
+    return typeof weightTimingsFn === 'function' ? weightTimingsFn(allWords, totalDuration) : [];
+  }
+
+  const rawTotalSec = segmentTimings.reduce((acc, [spMs, paMs]) => acc + (Number(spMs) + Number(paMs)) / 1000, 0);
+  const scale = rawTotalSec > 0 ? totalDuration / rawTotalSec : 1;
+
+  const timed = [];
+  let cursorSec = 0;
+
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const speechSec = (Number(segmentTimings[i][0]) / 1000) * scale;
+    const pauseSec = (Number(segmentTimings[i][1]) / 1000) * scale;
+    const segWords = seg.words || [];
+
+    if (segWords.length > 0 && speechSec > 0 && typeof weightTimingsFn === 'function') {
+      const localTimed = weightTimingsFn(segWords, speechSec);
+      for (const lw of localTimed) {
+        timed.push({
+          ...lw,
+          startTime: cursorSec + lw.startTime,
+          endTime: cursorSec + lw.endTime
+        });
+      }
+    }
+
+    cursorSec += speechSec + pauseSec;
+  }
+
+  return timed;
+}
+
+/**
  * Splits Telugu speech text into chunks whose cleanTeluguSpeechText() output
  * respects Piper's 2,000-character limit without dropping content.
  *
@@ -460,16 +734,40 @@ export async function fetchTeluguAudioFromPiper(text, options = {}) {
 
   const baseUrl = typeof window !== 'undefined' ? '' : (process.env.TEST_BASE_URL || 'http://localhost:5173');
 
+  let cleanedSegments = null;
+  let payloadText = speechReadyText;
+  if (Array.isArray(options.segments) && options.segments.length > 0) {
+    const normalized = options.segments
+      .map((seg) => ({
+        text: cleanTeluguSpeechText(seg?.text || ''),
+        pauseAfterMs: Math.min(Math.max(Math.round(Number(seg?.pauseAfterMs) || 0), 0), 1200)
+      }))
+      .filter((seg) => seg.text.length > 0);
+    if (normalized.length > 0) {
+      normalized[normalized.length - 1].pauseAfterMs = 0;
+      const joined = normalized.map((s) => s.text).join(' ');
+      if (joined.length <= PIPER_MAX_TEXT_LENGTH) {
+        cleanedSegments = normalized;
+        payloadText = joined;
+      }
+    }
+  }
+
   try {
+    const requestPayload = {
+      text: payloadText,
+      language: 'te'
+    };
+    if (cleanedSegments) {
+      requestPayload.segments = cleanedSegments;
+    }
+
     const response = await fetch(`${baseUrl}/api/tts/piper`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({
-        text: speechReadyText,
-        language: 'te'
-      }),
+      body: JSON.stringify(requestPayload),
       signal: controller.signal
     });
 
@@ -494,6 +792,19 @@ export async function fetchTeluguAudioFromPiper(text, options = {}) {
       const error = new Error(`Invalid audio format received: ${contentType}`);
       error.code = 'INVALID_CONTENT_TYPE';
       throw error;
+    }
+
+    let segmentTimings = null;
+    try {
+      const rawTimings = response.headers.get('x-piper-segment-timings');
+      if (rawTimings) {
+        const parsed = JSON.parse(rawTimings);
+        if (Array.isArray(parsed)) {
+          segmentTimings = parsed;
+        }
+      }
+    } catch {
+      // Ignore header parse failure and fallback to standard duration estimation
     }
 
     const blob = await response.blob();
@@ -521,6 +832,7 @@ export async function fetchTeluguAudioFromPiper(text, options = {}) {
       audioUrl,
       blob,
       duration,
+      segmentTimings,
       revoke: () => {
         try {
           if (typeof URL.revokeObjectURL === 'function') {
@@ -814,6 +1126,204 @@ export function speakText({
     }
     return false;
   }
+}
+
+/**
+ * Speaks a sequence of segments using browser SpeechSynthesis with natural inter-segment
+ * pauses, per-segment boundary callbacks, pause/resume across silence gaps, and clean cancellation.
+ *
+ * @param {Object} options
+ * @param {Array<{ text: string, pauseAfterMs?: number, words?: Array }>} options.segments
+ * @param {string} [options.language='en']
+ * @param {number} [options.rate=0.96]
+ * @param {number} [options.pitch=1.0]
+ * @param {Function} [options.onSegmentStart] - (segment, segmentIndex) => void
+ * @param {Function} [options.onBoundary] - (event, segment, segmentIndex) => void
+ * @param {Function} [options.onPauseStart] - (segment, segmentIndex, pauseMs) => void
+ * @param {Function} [options.onEnd] - () => void
+ * @param {Function} [options.onError] - (err) => void
+ * @returns {{ cancel: () => void, pause: () => void, resume: () => void }|null}
+ */
+export function speakSegmentedText({
+  segments = [],
+  language = 'en',
+  rate = 0.96,
+  pitch = 1.0,
+  onSegmentStart,
+  onBoundary,
+  onPauseStart,
+  onEnd,
+  onError
+} = {}) {
+  if (!isSpeechSynthesisSupported()) {
+    if (onError) onError({ code: 'not-supported', message: 'SpeechSynthesis not supported' });
+    return null;
+  }
+
+  const validSegments = (segments || [])
+    .map((seg) => ({
+      ...seg,
+      text: cleanTextForSpeech(seg?.text || '', language),
+      pauseAfterMs: Math.min(Math.max(Math.round(Number(seg?.pauseAfterMs) || 0), 0), 1500)
+    }))
+    .filter((seg) => seg.text && seg.text.trim().length > 0);
+
+  if (validSegments.length === 0) {
+    if (onError) onError({ code: 'empty-text', message: 'No speakable text provided' });
+    return null;
+  }
+
+  // Cancel any prior speech cleanly
+  cancelSpeech();
+
+  const { voice, hasVoice, notice } = findVoiceForLanguage(language);
+  if (language === 'te' && !hasVoice) {
+    if (onError) {
+      onError({
+        code: 'no-telugu-voice',
+        message: notice || 'ఈ పరికరంలో తెలుగు వాయిస్ అందుబాటులో లేదు.'
+      });
+    }
+    return null;
+  }
+
+  let cancelled = false;
+  let paused = false;
+  let inGap = false;
+  let nextIdxAfterGap = 0;
+  let pauseTimerId = null;
+
+  const clearGapTimer = () => {
+    if (pauseTimerId !== null) {
+      clearTimeout(pauseTimerId);
+      pauseTimerId = null;
+    }
+  };
+
+  const controller = {
+    cancel: () => {
+      cancelled = true;
+      inGap = false;
+      clearGapTimer();
+      cancelSpeech();
+    },
+    pause: () => {
+      if (cancelled || paused) return;
+      paused = true;
+      if (inGap) {
+        clearGapTimer();
+      } else {
+        pauseSpeech();
+      }
+    },
+    resume: () => {
+      if (cancelled || !paused) return;
+      paused = false;
+      if (inGap) {
+        inGap = false;
+        speakIndex(nextIdxAfterGap);
+      } else {
+        resumeSpeech();
+      }
+    }
+  };
+
+  const speakIndex = (idx) => {
+    if (cancelled) return;
+    if (idx >= validSegments.length) {
+      activeUtterance = null;
+      if (onEnd) onEnd();
+      return;
+    }
+
+    const seg = validSegments[idx];
+    try {
+      const utterance = new SpeechSynthesisUtterance(seg.text);
+      utterance.lang = language === 'en' ? 'en-IN' : 'te-IN';
+      utterance.rate = rate;
+      utterance.pitch = pitch;
+
+      if (voice) {
+        utterance.voice = voice;
+      }
+
+      utterance.onstart = () => {
+        if (cancelled) return;
+        if (onSegmentStart) onSegmentStart(seg, idx);
+      };
+
+      if (onBoundary) {
+        utterance.onboundary = (evt) => {
+          if (cancelled) return;
+          onBoundary(evt, seg, idx);
+        };
+      }
+
+      utterance.onend = () => {
+        if (cancelled) return;
+        activeUtterance = null;
+
+        const nextIdx = idx + 1;
+        if (nextIdx >= validSegments.length) {
+          if (onEnd) onEnd();
+          return;
+        }
+
+        const pauseMs = seg.pauseAfterMs || 0;
+        if (pauseMs <= 0) {
+          speakIndex(nextIdx);
+          return;
+        }
+
+        inGap = true;
+        nextIdxAfterGap = nextIdx;
+        if (onPauseStart) onPauseStart(seg, idx, pauseMs);
+
+        if (paused) return;
+
+        pauseTimerId = setTimeout(() => {
+          pauseTimerId = null;
+          if (cancelled || paused) return;
+          inGap = false;
+          speakIndex(nextIdx);
+        }, pauseMs);
+      };
+
+      utterance.onerror = (evt) => {
+        activeUtterance = null;
+        if (cancelled) return;
+        if (evt.error === 'canceled' || evt.error === 'interrupted') {
+          if (onEnd) onEnd();
+          return;
+        }
+        cancelled = true;
+        clearGapTimer();
+        if (onError) {
+          onError({
+            code: evt.error || 'playback-failed',
+            message: 'Error during audio playback.'
+          });
+        }
+      };
+
+      activeUtterance = utterance;
+      window.speechSynthesis.speak(utterance);
+    } catch (err) {
+      activeUtterance = null;
+      if (cancelled) return;
+      cancelled = true;
+      clearGapTimer();
+      if (onError) {
+        onError({
+          code: 'speak-exception',
+          message: err?.message || 'Failed to initiate speech synthesis.'
+        });
+      }
+    }
+  };
+
+  speakIndex(0);
+  return controller;
 }
 
 /**

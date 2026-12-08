@@ -230,7 +230,7 @@ export async function handleAiRequest(req, res, next) {
           }
         }
 
-        const { text, language = 'te' } = payload;
+        const { text, language = 'te', segments = null } = payload;
 
         if (language !== 'te') {
           res.statusCode = 400;
@@ -241,14 +241,25 @@ export async function handleAiRequest(req, res, next) {
           return;
         }
 
-        if (!text || typeof text !== 'string' || !text.trim()) {
+        if (segments !== null && !Array.isArray(segments)) {
+          res.statusCode = 400;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ error: 'Invalid "segments" parameter' }));
+          return;
+        }
+
+        const effectiveText = typeof text === 'string' && text.trim()
+          ? text
+          : (Array.isArray(segments) ? segments.map((s) => (typeof s?.text === 'string' ? s.text.trim() : '')).filter(Boolean).join(' ') : '');
+
+        if (!effectiveText || !effectiveText.trim()) {
           res.statusCode = 400;
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify({ error: 'Missing or empty "text" parameter' }));
           return;
         }
 
-        if (text.length > 2000) {
+        if (effectiveText.length > 2000) {
           res.statusCode = 400;
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify({ error: 'Text exceeds maximum length of 2000 characters' }));
@@ -265,17 +276,23 @@ export async function handleAiRequest(req, res, next) {
 
         let audioRes;
         try {
-          audioRes = await synthesizeTeluguAudio(text, { signal: abortController.signal });
+          audioRes = await synthesizeTeluguAudio(effectiveText, {
+            signal: abortController.signal,
+            ...(Array.isArray(segments) && segments.length > 0 ? { segments } : {})
+          });
         } finally {
           res.off('close', onClose);
         }
 
-        const { buffer, contentType } = audioRes;
+        const { buffer, contentType, segmentTimings } = audioRes;
 
         res.statusCode = 200;
         res.setHeader('Content-Type', contentType || 'audio/wav');
         res.setHeader('Content-Length', buffer.length);
         res.setHeader('Cache-Control', 'no-cache');
+        if (Array.isArray(segmentTimings)) {
+          res.setHeader('X-Piper-Segment-Timings', JSON.stringify(segmentTimings));
+        }
         res.end(buffer);
       } catch (err) {
         if (res.writableEnded || res.destroyed) {
