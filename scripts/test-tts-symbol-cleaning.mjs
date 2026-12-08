@@ -83,11 +83,16 @@ runCase('cleanTextForSpeech handles mixed Telugu-English text containing symbols
   assert(!/[*#`&%/✓]/.test(cleanedDefault), `Stray symbols found in "${cleanedDefault}"`);
 
   const cleanedTe = cleanTextForSpeech(mixed, 'te');
-  assert(cleanedTe.includes('రైతు భరోసా మరియు'), `Expected Telugu & -> మరియు: "${cleanedTe}"`);
+  assert(!/[A-Za-z]/.test(cleanedTe), `Telugu speech must exclude English words (PM-KISAN, e-Crop, RSK): "${cleanedTe}"`);
+  assert(cleanedTe.includes('రైతు భరోసా'), `Expected Telugu text preserved: "${cleanedTe}"`);
   assert(cleanedTe.includes('2 శాతం'), `Expected Telugu % -> శాతం: "${cleanedTe}"`);
   assert(cleanedTe.includes('లేదా'), `Expected Telugu / -> లేదా: "${cleanedTe}"`);
   assert(cleanedTe.includes('1.20 లక్షలు.'), `Expected decimal 1.20 preserved in Telugu: "${cleanedTe}"`);
   assert(!/[*#`&%/✓]/.test(cleanedTe), `Stray symbols found in Telugu cleaned text: "${cleanedTe}"`);
+
+  const pureTeMixedSymbols = '**రైతు భరోసా** & పంట సహాయం: 2% / 24×7 సాయం';
+  const pureTeClean = cleanTextForSpeech(pureTeMixedSymbols, 'te');
+  assert(pureTeClean.includes('రైతు భరోసా మరియు పంట సహాయం'), `Expected & -> మరియు between Telugu terms: "${pureTeClean}"`);
 });
 
 runCase('cleanTextForSpeech preserves valid single punctuation (?, !, ., ,) and grouped numbers (6,000)', () => {

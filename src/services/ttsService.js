@@ -99,6 +99,7 @@ function normalizeSpokenPunctuation(text) {
     .replace(/,\s*([.?!])/g, '$1')
     .replace(/([.?!])\s*,/g, '$1')
     .replace(/^\s*[,;]+\s*/g, '')
+    .replace(/\s+([.,!?;:])/g, '$1')
     .replace(/\s+/g, ' ')
     // Ensure a space after punctuation before letters (preserving numbers like 1.20 / 6,000)
     .replace(/([.,!?।])([A-Za-z\u0C00-\u0C7F])/g, '$1 $2')
@@ -106,26 +107,75 @@ function normalizeSpokenPunctuation(text) {
 }
 
 /**
+ * Removes all English/Latin words, abbreviations, URLs, domains, and parenthetical
+ * English phrases while preserving Telugu text, digits/numbers, currency symbols (₹, రూ.),
+ * and meaningful punctuation for strictly Telugu audio playback.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+function excludeEnglishForTeluguSpeech(text) {
+  let result = text;
+
+  // 1. Remove parenthetical/bracketed/braced English translations containing ASCII letters
+  //    and zero Telugu characters (e.g. "(Identity Proof)", "(2% of Sum Insured)", "(AP Seva / Online Portal)")
+  const stripEnglishEnclosed = (openRe, closeCh) => {
+    let prev;
+    do {
+      prev = result;
+      result = result.replace(openRe, (match, inner) => {
+        if (/[A-Za-z]/.test(inner) && !/[\u0C00-\u0C7F]/.test(inner)) {
+          return ' ';
+        }
+        return match;
+      });
+    } while (result !== prev);
+  };
+  stripEnglishEnclosed(/\(([^()]*)\)/g, ')');
+  stripEnglishEnclosed(/\[([^\[\]]*)\]/g, ']');
+  stripEnglishEnclosed(/\{([^{}]*)\}/g, '}');
+
+  // 2. Remove URLs, emails, and domain names cleanly (preserving trailing sentence terminator)
+  result = result.replace(/(?:https?:\/\/|www\.)\S+?(?=[.!?।]?(?:\s|$))/gi, ' ');
+  result = result.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, ' ');
+  result = result.replace(/\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?:\/[^\s.!?।]*)?/g, ' ');
+
+  // 3. Remove common dotted English abbreviations including their trailing period
+  result = result.replace(/(?:^|(?<=[\s,.;:!?।()[\]{}"'—–/&-]))(?:Rs|INR|Dr|Mr|Mrs|Ms|Prof|No|St|Sr|Jr|etc|vs|approx|e\.g|i\.e)\./gi, ' ');
+
+  // 4. Remove English words, acronyms, alphanumeric codes (e.g. "PM-KISAN", "T+5", "e-Crop",
+  //    "Bank's"), and short Telugu case particles attached directly to English stems ("OVDలలో", "ATMలో")
+  result = result.replace(
+    /(?:^|(?<=[\s,.;:!?।()[\]{}"'—–/&₹-]))[A-Za-z0-9'’_+]+(?:[-.+][A-Za-z0-9'’_+]+)*(?:లలో|లలోని|లోపు|లో|కు|కి|ని|ను|తో|పై)?(?=$|[\s,.;:!?।()[\]{}"'—–/&₹-])/g,
+    (token) => (/[A-Za-z]/.test(token) ? ' ' : token)
+  );
+
+  // 5. Final safety sweep: remove any residual ASCII letter sequences
+  result = result.replace(/[A-Za-z]+/g, ' ');
+
+  return result;
+}
+
+/**
  * Normalizes and sanitizes Telugu text for natural speech pronunciation in Piper TTS.
+ * - Strictly excludes English words, translations, abbreviations, URLs, and English parentheticals
  * - Strips all Markdown formatting (*, #, _, `, ~, etc.)
- * - Converts symbols (&, %, /, ₹) into natural spoken Telugu
- * - Removes decorative symbols and repeated punctuation
- * - Translates common abbreviations and URLs to spoken form
- * - Preserves all Telugu words, English words, numbers, and meaningful punctuation
+ * - Converts Telugu/numeric symbols (&, %, /, ₹) into natural spoken Telugu when flanked by Telugu/numbers
+ * - Preserves all Telugu words, numbers, and meaningful punctuation
  *
  * @param {string} text - Raw text containing Telugu/English markup
- * @returns {string} Sanitized text tailored for natural Piper synthesis
+ * @returns {string} Sanitized pure-Telugu text tailored for natural Piper synthesis
  */
 export function cleanTeluguSpeechText(text) {
   if (!text || typeof text !== 'string') return '';
 
   let cleaned = text;
 
-  // 1. Remove HTML tags and decode/replace HTML entities
+  // 1. Remove HTML tags and decode/replace HTML entities (&amp; deferred until after English exclusion)
   cleaned = cleaned
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, ' మరియు ')
+    .replace(/&amp;/gi, ' & ')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;/gi, "'")
     .replace(/&lt;/gi, ' ')
@@ -135,60 +185,14 @@ export function cleanTeluguSpeechText(text) {
   // 2. Remove Markdown formatting cleanly
   cleaned = stripMarkdownAndNoise(cleaned);
 
-  // 3. URLs and Web Portals: e.g. "https://epds.ap.gov.in" -> "epds డాట్ ap డాట్ gov డాట్ in"
-  cleaned = cleaned.replace(/https?:\/\/(?:www\.)?([a-zA-Z0-9.-]+)(?:\/[^\s]*)?/gi, (match, domain) => {
-    return domain.split('.').join(' డాట్ ');
-  });
-  cleaned = cleaned.replace(/\b([a-zA-Z0-9-]+\.(?:gov|nic|in|org|com|edu)(?:\.in)?)\b/gi, (match) => {
-    return match.split('.').join(' డాట్ ');
-  });
+  // 3. Strictly exclude English words, abbreviations, URLs, and English parentheticals
+  cleaned = excludeEnglishForTeluguSpeech(cleaned);
 
-  // 4. Common Civic & Scheme Abbreviations in Telugu context
-  const ABBREVIATIONS = [
-    // RTF / MTF (Scholarships)
-    [/\bRTF\s*\/\s*MTF\b/gi, 'ఆర్ టీ ఎఫ్ మరియు ఎం టీ ఎఫ్'],
-    [/\bRTF\b/g, 'ఆర్ టీ ఎఫ్'],
-    [/\bMTF\b/g, 'ఎం టీ ఎఫ్'],
-
-    // Schemes & Programs
-    [/\bPM-?KISAN\b/gi, 'పీఎం కిసాన్'],
-    [/\bPM-?Kisan\b/gi, 'పీఎం కిసాన్'],
-    [/\bPMFBY\b/gi, 'పీఎం ఫసల్ బీమా యోజన'],
-    [/\bPMJJBY\b/gi, 'పీఎం జీవన్ జ్యోతి బీమా యోజన'],
-    [/\bPMSBY\b/gi, 'పీఎం సురక్షా బీమా యోజన'],
-    [/\bAB-?PM-?JAY\b/gi, 'ఆయుష్మాన్ భారత్ పీఎం జేఏవై'],
-    [/\bPM-?JAY\b/gi, 'పీఎం జేఏవై'],
-    [/\bPMAY\b/gi, 'పీఎం ఆవాస్ యోజన'],
-    [/\bPMEGP\b/gi, 'పీఎం ఈజీపీ'],
-    [/\bPMMVY\b/gi, 'పీఎం మాతృ వందన యోజన'],
-    [/\bPMJDY\b/gi, 'పీఎం జన్ ధన్ యోజన'],
-    [/\bAPY\b/gi, 'అటల్ పెన్షన్ యోజన'],
-    [/\bNMMSS\b/gi, 'ఎన్ ఎమ్ ఎమ్ ఎస్ ఎస్'],
-
-    // Technical / Admin terms
-    [/\bKYC\b/gi, 'కేవైసీ'],
-    [/\bATM\b/gi, 'ఏటీఎం'],
-    [/\bUPI\b/gi, 'యూపీఐ'],
-    [/\bCSC\b/gi, 'సీఎస్ సీ'],
-    [/\bRSK\b/gi, 'రైతు సేవ కేంద్రం'],
-    [/\bRTO\b/gi, 'ఆర్టీవో'],
-    [/\bOVD\b/gi, 'ఓవీడీ'],
-    [/\bPACS\b/gi, 'పీఏసీఎస్'],
-    [/\bRBI\b/gi, 'ఆర్ బీ ఐ'],
-    [/\bSHG\b/gi, 'డ్వాక్రా సంఘం'],
-    [/\be-?Panta\b/gi, 'ఈ-పంట'],
-    [/\be-?Crop\b/gi, 'ఈ-క్రాప్']
-  ];
-
-  for (const [pattern, replacement] of ABBREVIATIONS) {
-    cleaned = cleaned.replace(pattern, replacement);
-  }
-
-  // 5. Currency conversions (రూ., ₹, Rs., INR) to natural spoken Telugu
-  const CURR_PREFIX = '(?<![\\u0C00-\\u0C7F\\w])(?:రూ\\.|రూ(?=\\s*[0-9])|₹|Rs\\.?|INR)';
+  // 4. Currency conversions (రూ., ₹) to natural spoken Telugu
+  const CURR_PREFIX = '(?<![\\u0C00-\\u0C7F\\w])(?:రూ\\.|రూ(?=\\s*[0-9])|₹)';
   const OBLIQUE_POST = '(?:నుండి|నుంచీ|వరకు|దాకా|లోపు|కంటే|కోసం|కొరకు|తో|లో|మధ్య|పైగా)';
 
-  // 5a. Amounts with Lakhs / Crores
+  // 4a. Amounts with Lakhs / Crores
   cleaned = cleaned.replace(
     new RegExp(`${CURR_PREFIX}\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(లక్షల?|కోట్ల?|లక్ష|కోటి)(?:\\s*(${OBLIQUE_POST}))?`, 'gi'),
     (match, num, unit, post) => {
@@ -197,10 +201,10 @@ export function cleanTeluguSpeechText(text) {
     }
   );
 
-  // 5b. Singular ₹1 / రూ. 1 -> 1 రూపాయి
+  // 4b. Singular ₹1 / రూ. 1 -> 1 రూపాయి
   cleaned = cleaned.replace(new RegExp(`${CURR_PREFIX}\\s*1(?!\\d)`, 'gi'), '1 రూపాయి');
 
-  // 5c. Currency range with hyphen
+  // 4c. Currency range with hyphen
   cleaned = cleaned.replace(
     new RegExp(`${CURR_PREFIX}\\s*([0-9]+(?:,[0-9]+)*(?:\\.[0-9]+)?)\\s*-\\s*(?:${CURR_PREFIX}\\s*)?([0-9]+(?:,[0-9]+)*(?:\\.[0-9]+)?)(?:\\s*(${OBLIQUE_POST}))?`, 'gi'),
     (match, num1, num2, post) => {
@@ -208,30 +212,30 @@ export function cleanTeluguSpeechText(text) {
     }
   );
 
-  // 5d. Amount followed by oblique postposition
+  // 4d. Amount followed by oblique postposition
   cleaned = cleaned.replace(
     new RegExp(`${CURR_PREFIX}\\s*([0-9]+(?:,[0-9]+)*(?:\\.[0-9]+)?)\\s*(?:రూపాయల?|/-)?\\s*(${OBLIQUE_POST})`, 'gi'),
     '$1 రూపాయల $2'
   );
 
-  // 5e. General amount
+  // 4e. General amount
   cleaned = cleaned.replace(
     new RegExp(`${CURR_PREFIX}\\s*([0-9]+(?:,[0-9]+)*(?:\\.[0-9]+)?)\\s*(?:రూపాయల?|/-)?`, 'gi'),
     '$1 రూపాయలు'
   );
 
-  // 5f. Standalone number with /- (e.g. "4,000/-")
+  // 4f. Standalone number with /- (e.g. "4,000/-")
   cleaned = cleaned.replace(/\b([0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?)\s*\/-/g, '$1 రూపాయలు');
 
-  // 5g. Standalone currency markers (రూ., ₹, Rs.) without adjacent numbers
+  // 4g. Standalone currency markers (రూ., ₹) without adjacent numbers
   cleaned = cleaned.replace(/(?<![\u0C00-\u0C7F\w])రూ\.(?![\u0C00-\u0C7F\w])/g, 'రూపాయలు');
   cleaned = cleaned.replace(/₹/g, ' రూపాయలు ');
 
-  // 6. Percentages: "50%" -> "50 శాతం", standalone "%" -> " శాతం "
+  // 5. Percentages: "50%" -> "50 శాతం", standalone "%" -> " శాతం "
   cleaned = cleaned.replace(/([0-9]+(?:\.[0-9]+)?)\s*%/g, '$1 శాతం');
   cleaned = cleaned.replace(/%/g, ' శాతం ');
 
-  // 7. Age and number ranges with hyphens + multiplication schedules (e.g. 24×7)
+  // 6. Age and number ranges with hyphens + multiplication schedules (e.g. 24×7)
   cleaned = cleaned.replace(/\b([0-9]+)\s*-\s*([0-9]+)\s*సంవత్సరాల/g, '$1 నుండి $2 సంవత్సరాల');
   cleaned = cleaned.replace(/\b([0-9]+)\s*-\s*([0-9]+)\s*ఏళ్ల/g, '$1 నుండి $2 ఏళ్ల');
   cleaned = cleaned.replace(/\b([0-9]+)\+\s*సంవత్సరాల/g, '$1 ఏళ్లు పైబడిన');
@@ -239,24 +243,25 @@ export function cleanTeluguSpeechText(text) {
   cleaned = cleaned.replace(/(\d+)\s*[×]\s*(\d+)/g, '$1 బై $2');
   cleaned = cleaned.replace(/\b24\s*\/\s*7\b/g, '24 గంటలూ');
 
-  // 8. Ampersands ('&') & Slashes ('/')
-  cleaned = cleaned.replace(/&/g, ' మరియు ');
-  cleaned = cleaned.replace(/^\s*\/+\s*$/g, 'లేదా');
-  cleaned = cleaned.replace(/(\S)\s*\/\s*(\S)/g, '$1 లేదా $2');
-  cleaned = cleaned.replace(/\//g, ', ');
+  // 7. Ampersands ('&') & Slashes ('/') — speak only when flanked on BOTH sides by Telugu/numbers
+  cleaned = cleaned.replace(/([\u0C00-\u0C7F0-9]+)\s*&\s*([\u0C00-\u0C7F0-9]+)/g, '$1 మరియు $2');
+  cleaned = cleaned.replace(/&/g, ' ');
+  cleaned = cleaned.replace(/([\u0C00-\u0C7F0-9]+)\s*\/\s*([\u0C00-\u0C7F0-9]+)/g, '$1 లేదా $2');
+  cleaned = cleaned.replace(/\//g, ' ');
 
-  // 9. Pipes ('|')
+  // 8. Pipes ('|')
   cleaned = cleaned.replace(/\|/g, ', ');
 
-  // 10. Parentheses and Brackets: (text) -> , text,
+  // 9. Remaining Telugu/numeric Parentheses and Brackets: (text) -> , text,
   cleaned = cleaned.replace(/\(([^)]+)\)/g, ', $1, ');
   cleaned = cleaned.replace(/\[([^\]]+)\]/g, ', $1, ');
   cleaned = cleaned.replace(/\{([^}]+)\}/g, ', $1, ');
 
-  // 11. Colons to natural comma pause
+  // 10. Colons to natural comma pause + strip dangling '+'
   cleaned = cleaned.replace(/:/g, ', ');
+  cleaned = cleaned.replace(/\+/g, ' ');
 
-  // 12-13. Decorative symbols, repeated punctuation, and spacing cleanup
+  // 11. Decorative symbols, repeated punctuation, and spacing cleanup
   return normalizeSpokenPunctuation(cleaned);
 }
 

@@ -623,13 +623,140 @@ export function prepareSpeechPlanForPlayback(plan, language = 'te', cleanFn = nu
     };
   }
 
+  const isTe = typeof language === 'string' && language.toLowerCase().startsWith('te');
+  const skipSet = new Set();
+  const trailingPunctAfterIdx = new Map();
+
+  // In Telugu mode, exclude multi-word English parentheticals (e.g. "(Identity Proof)",
+  // "(2% of Sum Insured)", "(AP Seva / Online Portal)") before token-level cleaning, and
+  // prevent standalone "&" or "/" from speaking orphan "మరియు" / "లేదా" when adjacent to English.
+  if (isTe) {
+    const words = plan.words;
+    let i = 0;
+    while (i < words.length) {
+      const startW = words[i];
+      if (/[(\[{]/.test(startW.text) && !/[)\]}]/.test(startW.text)) {
+        let j = i;
+        while (
+          j < words.length &&
+          words[j].sectionKey === startW.sectionKey &&
+          words[j].sectionIndex === startW.sectionIndex
+        ) {
+          if (j > i && /[)\]}]/.test(words[j].text)) break;
+          j++;
+        }
+        if (
+          j < words.length &&
+          words[j].sectionKey === startW.sectionKey &&
+          words[j].sectionIndex === startW.sectionIndex &&
+          /[)\]}]/.test(words[j].text)
+        ) {
+          const spanText = words.slice(i, j + 1).map((x) => x.text).join(' ');
+          if (/[A-Za-z]/.test(spanText) && !/[\u0C00-\u0C7F]/.test(spanText)) {
+            for (let k = i; k <= j; k++) {
+              skipSet.add(k);
+            }
+            const punctMatch = words[j].text.match(/[)\]}]+([.,!?।]+)$/);
+            if (punctMatch) {
+              trailingPunctAfterIdx.set(j, punctMatch[1]);
+            }
+            i = j + 1;
+            continue;
+          }
+        }
+      }
+      i++;
+    }
+
+    const tokenHasSpeakableTeContent = (idx) => {
+      if (idx < 0 || idx >= words.length || skipSet.has(idx)) return false;
+      const raw = words[idx].text;
+      if (/^[&/+]+$/.test(raw)) return false;
+      return Boolean(sanitize(raw, language).replace(/[,.;:!?—–\s]/g, ''));
+    };
+
+    for (let k = 0; k < words.length; k++) {
+      if (skipSet.has(k)) continue;
+      if (/^[&/+]+$/.test(words[k].text)) {
+        let prevIdx = k - 1;
+        while (
+          prevIdx >= 0 &&
+          words[prevIdx].sectionKey === words[k].sectionKey &&
+          words[prevIdx].sectionIndex === words[k].sectionIndex &&
+          skipSet.has(prevIdx)
+        ) {
+          prevIdx--;
+        }
+        let nextIdx = k + 1;
+        while (
+          nextIdx < words.length &&
+          words[nextIdx].sectionKey === words[k].sectionKey &&
+          words[nextIdx].sectionIndex === words[k].sectionIndex &&
+          skipSet.has(nextIdx)
+        ) {
+          nextIdx++;
+        }
+        const hasLeft =
+          prevIdx >= 0 &&
+          words[prevIdx].sectionKey === words[k].sectionKey &&
+          words[prevIdx].sectionIndex === words[k].sectionIndex &&
+          tokenHasSpeakableTeContent(prevIdx);
+        const hasRight =
+          nextIdx < words.length &&
+          words[nextIdx].sectionKey === words[k].sectionKey &&
+          words[nextIdx].sectionIndex === words[k].sectionIndex &&
+          tokenHasSpeakableTeContent(nextIdx);
+        if (!hasLeft || !hasRight) {
+          skipSet.add(k);
+        }
+      }
+    }
+  }
+
   const cleanedWords = [];
   const spokenTokens = [];
   let currentOffset = 0;
 
-  for (const w of plan.words) {
-    const cleanedFragment = sanitize(w.text, language);
-    if (!cleanedFragment) continue;
+  for (let idx = 0; idx < plan.words.length; idx++) {
+    const w = plan.words[idx];
+    if (skipSet.has(idx)) {
+      const preservedPunct = trailingPunctAfterIdx.get(idx);
+      if (preservedPunct && cleanedWords.length > 0 && !/[,.;:!?।]$/.test(cleanedWords[cleanedWords.length - 1].text)) {
+        const prev = cleanedWords[cleanedWords.length - 1];
+        const cleanP = preservedPunct[0];
+        if (cleanP) {
+          prev.text += cleanP;
+          prev.spokenCharEnd += cleanP.length;
+          spokenTokens[spokenTokens.length - 1] += cleanP;
+          currentOffset += cleanP.length;
+        }
+      }
+      if (w.breakHint && cleanedWords.length > 0) {
+        cleanedWords[cleanedWords.length - 1].breakHint = w.breakHint;
+      }
+      continue;
+    }
+
+    const cleanedFragment = (isTe && /^[&]+$/.test(w.text))
+      ? 'మరియు'
+      : ((isTe && /^[/]+$/.test(w.text)) ? 'లేదా' : sanitize(w.text, language));
+    if (!cleanedFragment) {
+      if (isTe && /[)\]}]*([.!?।]+)$/.test(w.text) && !/\b(?:[A-Za-z]+\.){1,}$/.test(w.text) && cleanedWords.length > 0) {
+        // Preserve trailing sentence boundary if a skipped standalone English word ended with punctuation
+        const m = w.text.match(/([.!?।]+)$/);
+        if (m && !/[.!?।]$/.test(cleanedWords[cleanedWords.length - 1].text)) {
+          const prev = cleanedWords[cleanedWords.length - 1];
+          prev.text += m[1];
+          prev.spokenCharEnd += m[1].length;
+          spokenTokens[spokenTokens.length - 1] += m[1];
+          currentOffset += m[1].length;
+        }
+      }
+      if (w.breakHint && cleanedWords.length > 0) {
+        cleanedWords[cleanedWords.length - 1].breakHint = w.breakHint;
+      }
+      continue;
+    }
 
     const subTokens = cleanedFragment.split(/\s+/).filter(Boolean);
     let lastAddedIdx = -1;

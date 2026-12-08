@@ -69,6 +69,47 @@ def load_piper_model():
         sys.exit(1)
 
 
+def exclude_english_for_telugu_speech(text: str) -> str:
+    """Strictly removes English words, abbreviations, URLs, and English parentheticals."""
+    result = text
+
+    # 1. Remove parenthetical/bracketed/braced English spans with ASCII letters & zero Telugu chars
+    for pattern in (r"\(([^()]*)\)", r"\[([^\[\]]*)\]", r"\{([^{}]*)\}"):
+        while True:
+            updated = re.sub(
+                pattern,
+                lambda m: " " if (re.search(r"[A-Za-z]", m.group(1)) and not re.search(r"[\u0C00-\u0C7F]", m.group(1))) else m.group(0),
+                result
+            )
+            if updated == result:
+                break
+            result = updated
+
+    # 2. Remove URLs, emails, and domain names cleanly
+    result = re.sub(r"(?:https?://|www\.)\S+?(?=[.!?।]?(?:\s|$))", " ", result, flags=re.IGNORECASE)
+    result = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", " ", result)
+    result = re.sub(r"\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?:/[^\s.!?।]*)?", " ", result)
+
+    # 3. Dotted English abbreviations
+    result = re.sub(
+        r"(?:^|(?<=[\s,.;:!?।()\[\]{}\"'—–/&-]))(?:Rs|INR|Dr|Mr|Mrs|Ms|Prof|No|St|Sr|Jr|etc|vs|approx|e\.g|i\.e)\.",
+        " ",
+        result,
+        flags=re.IGNORECASE
+    )
+
+    # 4. English tokens & short Telugu case particles attached directly to English words
+    result = re.sub(
+        r"(?:^|(?<=[\s,.;:!?।()\[\]{}\"'—–/&₹-]))[A-Za-z0-9'’_+]+(?:[-.+][A-Za-z0-9'’_+]+)*(?:లలో|లలోని|లోపు|లో|కు|కి|ని|ను|తో|పై)?(?=$|[\s,.;:!?।()\[\]{}\"'—–/&₹-])",
+        lambda m: " " if re.search(r"[A-Za-z]", m.group(0)) else m.group(0),
+        result
+    )
+
+    # 5. Final ASCII letter sweep
+    result = re.sub(r"[A-Za-z]+", " ", result)
+    return result
+
+
 def clean_telugu_tts_text(text: str) -> str:
     """Normalizes and sanitizes Telugu text for natural speech pronunciation in Piper TTS."""
     if not text or not isinstance(text, str):
@@ -76,10 +117,10 @@ def clean_telugu_tts_text(text: str) -> str:
 
     cleaned = text
 
-    # 1. Remove HTML tags and entities
+    # 1. Remove HTML tags and entities (&amp; resolved after English exclusion)
     cleaned = re.sub(r"<[^>]+>", " ", cleaned)
     cleaned = re.sub(r"&nbsp;", " ", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"&amp;", " మరియు ", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"&amp;", " & ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"&quot;", '"', cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"&#39;", "'", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"&lt;|&gt;", " ", cleaned, flags=re.IGNORECASE)
@@ -94,59 +135,14 @@ def clean_telugu_tts_text(text: str) -> str:
     cleaned = re.sub(r"^[\s]*[-*+]\s+", "", cleaned, flags=re.MULTILINE)
     cleaned = re.sub(r"^>\s+", "", cleaned, flags=re.MULTILINE)
 
-    # 3. URLs and Web Portals
-    cleaned = re.sub(
-        r"https?://(?:www\.)?([a-zA-Z0-9.-]+)(?:/[^\s]*)?",
-        lambda m: " డాట్ ".join(m.group(1).split(".")),
-        cleaned,
-        flags=re.IGNORECASE
-    )
-    cleaned = re.sub(
-        r"\b([a-zA-Z0-9-]+\.(?:gov|nic|in|org|com|edu)(?:\.in)?)\b",
-        lambda m: " డాట్ ".join(m.group(1).split(".")),
-        cleaned,
-        flags=re.IGNORECASE
-    )
+    # 3. Strictly exclude English words, abbreviations, URLs, and English parentheticals
+    cleaned = exclude_english_for_telugu_speech(cleaned)
 
-    # 4. Common Civic & Scheme Abbreviations
-    abbreviations = [
-        (r"\bRTF\s*/\s*MTF\b", "ఆర్ టీ ఎఫ్ మరియు ఎం టీ ఎఫ్"),
-        (r"\bRTF\b", "ఆర్ టీ ఎఫ్"),
-        (r"\bMTF\b", "ఎం టీ ఎఫ్"),
-        (r"\bPM-?KISAN\b", "పీఎం కిసాన్"),
-        (r"\bPM-?Kisan\b", "పీఎం కిసాన్"),
-        (r"\bPMFBY\b", "పీఎం ఫసల్ బీమా యోజన"),
-        (r"\bPMJJBY\b", "పీఎం జీవన్ జ్యోతి బీమా యోజన"),
-        (r"\bPMSBY\b", "పీఎం సురక్షా బీమా యోజన"),
-        (r"\bAB-?PM-?JAY\b", "ఆయుష్మాన్ భారత్ పీఎం జేఏవై"),
-        (r"\bPM-?JAY\b", "పీఎం జేఏవై"),
-        (r"\bPMAY\b", "పీఎం ఆవాస్ యోజన"),
-        (r"\bPMEGP\b", "పీఎం ఈజీపీ"),
-        (r"\bPMMVY\b", "పీఎం మాతృ వందన యోజన"),
-        (r"\bPMJDY\b", "పీఎం జన్ ధన్ యోజన"),
-        (r"\bAPY\b", "అటల్ పెన్షన్ యోజన"),
-        (r"\bNMMSS\b", "ఎన్ ఎమ్ ఎమ్ ఎస్ ఎస్"),
-        (r"\bKYC\b", "కేవైసీ"),
-        (r"\bATM\b", "ఏటీఎం"),
-        (r"\bUPI\b", "యూపీఐ"),
-        (r"\bCSC\b", "సీఎస్ సీ"),
-        (r"\bRSK\b", "రైతు సేవ కేంద్రం"),
-        (r"\bRTO\b", "ఆర్టీవో"),
-        (r"\bOVD\b", "ఓవీడీ"),
-        (r"\bPACS\b", "పీఏసీఎస్"),
-        (r"\bRBI\b", "ఆర్ బీ ఐ"),
-        (r"\bSHG\b", "డ్వాక్రా సంఘం"),
-        (r"\be-?Panta\b", "ఈ-పంట"),
-        (r"\be-?Crop\b", "ఈ-క్రాప్")
-    ]
-    for pattern, repl in abbreviations:
-        cleaned = re.sub(pattern, repl, cleaned, flags=re.IGNORECASE)
-
-    # 5. Currency conversions (రూ., ₹, Rs., INR) to natural spoken Telugu
-    curr_prefix = r"(?<![\u0C00-\u0C7F\w])(?:రూ\.|రూ(?=\s*[0-9])|₹|Rs\.?|INR)"
+    # 4. Currency conversions (రూ., ₹) to natural spoken Telugu
+    curr_prefix = r"(?<![\u0C00-\u0C7F\w])(?:రూ\.|రూ(?=\s*[0-9])|₹)"
     oblique_post = r"(?:నుండి|నుంచీ|వరకు|దాకా|లోపు|కంటే|కోసం|కొరకు|తో|లో|మధ్య|పైగా)"
 
-    # 5a. Amounts with Lakhs / Crores: e.g. "రూ. 1.20 లక్షలు", "రూ. 1.20 లక్షల వరకు", "₹5 కోట్లు"
+    # 4a. Amounts with Lakhs / Crores
     def _replace_lakhs(m):
         num = m.group(1)
         unit = m.group(2)
@@ -163,10 +159,10 @@ def clean_telugu_tts_text(text: str) -> str:
         flags=re.IGNORECASE
     )
 
-    # 5b. Singular ₹1 / రూ. 1 -> 1 రూపాయి
+    # 4b. Singular ₹1 / రూ. 1 -> 1 రూపాయి
     cleaned = re.sub(rf"{curr_prefix}\s*1(?!\d)", "1 రూపాయి", cleaned, flags=re.IGNORECASE)
 
-    # 5c. Currency range with hyphen: e.g. "రూ. 4,000 - రూ. 15,000" or "రూ. 4,000 - 15,000"
+    # 4c. Currency range with hyphen
     def _replace_range(m):
         num1 = m.group(1)
         num2 = m.group(2)
@@ -182,7 +178,7 @@ def clean_telugu_tts_text(text: str) -> str:
         flags=re.IGNORECASE
     )
 
-    # 5d. Amount followed by oblique postposition (e.g. "రూ. 4,000 నుండి", "రూ. 15,000 వరకు")
+    # 4d. Amount followed by oblique postposition
     cleaned = re.sub(
         rf"{curr_prefix}\s*([0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?)\s*(?:రూపాయల?|/-)?\s*({oblique_post})",
         r"\1 రూపాయల \2",
@@ -190,7 +186,7 @@ def clean_telugu_tts_text(text: str) -> str:
         flags=re.IGNORECASE
     )
 
-    # 5e. General amount (e.g. "రూ. 4,000", "రూ. 15,000", "రూ. 6,000")
+    # 4e. General amount
     cleaned = re.sub(
         rf"{curr_prefix}\s*([0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?)\s*(?:రూపాయల?|/-)?",
         r"\1 రూపాయలు",
@@ -198,46 +194,55 @@ def clean_telugu_tts_text(text: str) -> str:
         flags=re.IGNORECASE
     )
 
-    # 5f. Standalone number with /- (e.g. "4,000/-")
+    # 4f. Standalone number with /- (e.g. "4,000/-")
     cleaned = re.sub(r"\b([0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?)\s*/-", r"\1 రూపాయలు", cleaned)
 
-    # 5g. Standalone abbreviation రూ. (e.g. not followed by digit) -> రూపాయలు
+    # 4g. Standalone currency markers (రూ., ₹)
     cleaned = re.sub(r"(?<![\u0C00-\u0C7F\w])రూ\.(?![\u0C00-\u0C7F\w])", "రూపాయలు", cleaned)
+    cleaned = re.sub(r"₹", " రూపాయలు ", cleaned)
 
-    # 6. Percentages
+    # 5. Percentages
     cleaned = re.sub(r"([0-9]+(?:\.[0-9]+)?)\s*%", r"\1 శాతం", cleaned)
+    cleaned = re.sub(r"%", " శాతం ", cleaned)
 
-    # 7. Age and number ranges with hyphens
+    # 6. Age and number ranges with hyphens + 24x7
     cleaned = re.sub(r"\b([0-9]+)\s*-\s*([0-9]+)\s*సంవత్సరాల", r"\1 నుండి \2 సంవత్సరాల", cleaned)
     cleaned = re.sub(r"\b([0-9]+)\s*-\s*([0-9]+)\s*ఏళ్ల", r"\1 నుండి \2 ఏళ్ల", cleaned)
     cleaned = re.sub(r"\b([0-9]+)\+\s*సంవత్సరాల", r"\1 ఏళ్లు పైబడిన", cleaned)
     cleaned = re.sub(r"\b([0-9]+)\+", r"\1 పైబడిన", cleaned)
+    cleaned = re.sub(r"\b24\s*/\s*7\b", "24 గంటలూ", cleaned)
 
-    # 8. Slashes ('/') - Eliminate ANY occurrence that causes "కుడి వాలు గీత"
-    cleaned = re.sub(r"(\S)\s*/\s*(\S)", r"\1 లేదా \2", cleaned)
-    cleaned = re.sub(r"/", ", ", cleaned)
+    # 7. Ampersands ('&') & Slashes ('/') — speak only when flanked on BOTH sides
+    cleaned = re.sub(r"([\u0C00-\u0C7F0-9]+)\s*&\s*([\u0C00-\u0C7F0-9]+)", r"\1 మరియు \2", cleaned)
+    cleaned = re.sub(r"&", " ", cleaned)
+    cleaned = re.sub(r"([\u0C00-\u0C7F0-9]+)\s*/\s*([\u0C00-\u0C7F0-9]+)", r"\1 లేదా \2", cleaned)
+    cleaned = re.sub(r"/", " ", cleaned)
 
-    # 9. Pipes and Backslashes
+    # 8. Pipes and Backslashes
     cleaned = re.sub(r"\|", ", ", cleaned)
     cleaned = re.sub(r"\\", " ", cleaned)
 
-    # 10. Parentheses and Brackets: (text) -> , text,
+    # 9. Remaining Telugu/numeric Parentheses and Brackets
     cleaned = re.sub(r"\(([^)]+)\)", r", \1, ", cleaned)
     cleaned = re.sub(r"\[([^\]]+)\]", r", \1, ", cleaned)
     cleaned = re.sub(r"\{([^}]+)\}", r", \1, ", cleaned)
 
-    # 11. Colons and em/en dashes
+    # 10. Colons and dashes
     cleaned = re.sub(r"\s*[—–]\s*", ", ", cleaned)
     cleaned = re.sub(r":", ", ", cleaned)
+    cleaned = re.sub(r"\+", " ", cleaned)
 
-    # 12. Remove remaining unwanted non-spoken symbols
-    cleaned = re.sub(r"[*#~^@=]", " ", cleaned)
+    # 11. Remove remaining unwanted non-spoken symbols
+    cleaned = re.sub(r"[*#~^@=<>•●▪▫◦▸►▹▻➤➢➜➔→←↑↓↔✓✔✗✘✕✖★☆✦✧♦◆▲▼◀▶※§¶†‡°™®©÷±]", " ", cleaned)
+    cleaned = re.sub(r"[()\[\]{}]", " ", cleaned)
 
-    # 13. Punctuation & Pauses Cleanup
+    # 12. Punctuation & Pauses Cleanup
     cleaned = re.sub(r",\s*,+", ",", cleaned)
     cleaned = re.sub(r"\.\s*\.+", ".", cleaned)
-    cleaned = re.sub(r",\s*\.", ".", cleaned)
-    cleaned = re.sub(r"\.\s*,", ".", cleaned)
+    cleaned = re.sub(r",\s*([.?!])", r"\1", cleaned)
+    cleaned = re.sub(r"([.?!])\s*,", r"\1", cleaned)
+    cleaned = re.sub(r"^\s*[,;]+\s*", "", cleaned)
+    cleaned = re.sub(r"\s+([.,!?;:])", r"\1", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned)
     cleaned = re.sub(r"([.,!?।])([^\s0-9])", r"\1 \2", cleaned)
 
